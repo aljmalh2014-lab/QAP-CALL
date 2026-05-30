@@ -1,4 +1,4 @@
-# QA Portal — Product Requirements (PRD)
+# QAS — Product Requirements (PRD)
 
 ## Original Problem Statement (Arabic)
 بوابة إلكترونية متكاملة لتقييمات ومخالفات موظفي الشركة بأسلوب Structure Theme لإدارة 5 أنواع من المستخدمين: الموظف (Agent)، موظف الجودة (QA)، المشرف (Supervisor)، الإدارة (Management)، تقنية المعلومات (IT).
@@ -18,23 +18,26 @@
 | Read-only ranking by errors | — | — | — | ✓ | — |
 | Knowledge Base read | ✓ | ✓ | ✓ | — | ✓ |
 
-## Implemented (2026-02 — Final Workflow)
-- **Violation lifecycle**: QA creates → `under_review` → Supervisor reviews + mandatory coaching comment → `open` → Agent acknowledges OR appeals → QA decides → `resolved`/`rejected`/`escalated`
-- Supervisor-source violations skip review (auto `supervisor_reviewed=true`, status `open`)
-- **Appeals locked** for agent until supervisor reviews (HTTP 400 with explicit message)
+## Implemented (2026-02 — Final Workflow v2 / Rebrand QAS)
+- **Brand**: System renamed to **QAS** across all UI (login, sidebar, headers — both AR/EN)
+- **Violation lifecycle**: QA creates → `under_review` → Supervisor decides:
+  - **APPROVE** (`supervisor-review` + coaching comment) → status=`open`, supervisor_decision=`approved` → agent can acknowledge or appeal
+  - **OBJECT** (`supervisor-object` + objection reason) → status=`dismissed`, supervisor_decision=`objected` → agent acknowledge/appeal permanently blocked
+- Supervisor-source violations skip review (auto `supervisor_reviewed=true`, status `open`); cannot self-object
+- **Appeals locked** for agent until supervisor approves (400 with explicit message)
+- **Dismissed violations** block all subsequent agent actions (400 "Violation dismissed by supervisor")
 - **Supervisor can appeal on behalf** of team agent (`on_behalf=true`, `filed_by_role=supervisor`)
 - **Agent has NO access to evaluations** (GET /api/evaluations → 403)
 - Agent stats: status counters only (no avg_score / evaluations_count)
-- Supervisor sees ALL team appeals (filed + escalated) in `/api/appeals`; stats now expose both `team_appeals` (all) and `team_appeals_escalated`
+- Supervisor sees ALL team appeals (filed + escalated) in `/api/appeals`
 - **Dedicated pages per role**: `/violations`, `/evaluations`, `/appeals`, `/team`, `/knowledge`, `/audit`, `/users`
-- Dashboards reduced to KPIs + Quick-nav cards + Recent-activity feed (no operations)
+- Dashboards reduced to KPIs + Quick-nav cards + Recent-activity feed
 - JWT auth (Bearer + cookie), bcrypt, 12h tokens
 - Mandatory audio upload to Emergent Object Storage; recording-less submission rejected
 - 48h appeal window enforced server-side; auto-escalation worker (60s loop) routes to supervisor when QA delays
 - WebSocket `/api/ws?token=` for real-time notifications + persisted history
-- Auto-tag violation source (QA red 🔴 / Supervisor blue 🔵)
-- Performance color coding (green ≥90, yellow 75-89, red <74) on 5 weighted criteria
-- Per-criterion `{score, weight, notes}` with auto weighted-total
+- Auto-tag violation source (QA red 🔴 / Supervisor blue 🔵), Dismissed pill with strikethrough
+- Performance color coding (green ≥90, yellow 75-89, red <74) on 5 weighted criteria with per-criterion `{score, weight, notes}`
 - Bilingual UI (Arabic default, English toggle), full RTL, Cairo / Space Grotesk typography
 - Comprehensive audit log on every action
 - IT: add / freeze / **delete** / reset-password (cannot self-delete)
@@ -42,7 +45,7 @@
 - Monthly performance reports issued by QA, auto-notify every agent
 - Management dual ranking (errors / performance) + full comments log view
 - Seed: 1 IT, 1 Management, 1 QA, 2 Supervisors, 4 Agents, 8 monthly evaluations, 5 sample violations (1 under_review demo), 5 KB articles
-- **60/60 backend tests passing**
+- **73/73 backend tests passing**
 
 ## Tech Stack
 - Backend: FastAPI + Motor (MongoDB) + PyJWT + bcrypt + emergentintegrations object storage
