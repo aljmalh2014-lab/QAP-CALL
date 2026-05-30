@@ -1,0 +1,112 @@
+{
+  "theme_and_archetype": {
+    "domain": "Enterprise SaaS / QA Portal",
+    "theme": "LIGHT",
+    "archetype": "Archetype 4 (Swiss & High-Contrast)",
+    "reasoning": "Authority, Clarity, Truth. High-contrast blocks and sharp edges perfectly fit the 'Structure Theme' requested for this administrative portal. Light theme ensures optimal data readability for data-heavy dashboards."
+  },
+  "typography": {
+    "strategy": "The Swiss Brutalist (Tech/Art). One primary font family with radical weight contrast.",
+    "fonts": {
+      "headings": "Cabinet Grotesk, sans-serif",
+      "body": "Inter, sans-serif",
+      "arabic": "Cairo, sans-serif"
+    },
+    "scale": {
+      "h1": "text-3xl lg:text-4xl font-black tracking-tight",
+      "h2": "text-2xl lg:text-3xl font-bold tracking-tight",
+      "h3": "text-xl font-semibold",
+      "h4": "text-lg font-medium",
+      "body": "text-base leading-relaxed",
+      "small": "text-sm",
+      "overline": "text-xs uppercase tracking-[0.2em] font-bold"
+    },
+    "arabic_rules": {
+      "line_height": "MUST use 1.5 to 1.6 minimum line-height for Arabic text legibility.",
+      "letter_spacing": "CRITICAL: DO NOT apply tracking-tight or any letter-spacing to Arabic text. It breaks connected glyphs."
+    }
+  },
+  "colors": {
+    "palette": {
+      "base_bg": "#F4F4F5",
+      "surface": "#FFFFFF",
+      "text_primary": "#09090B",
+      "text_secondary": "#52525B",
+      "border": "#E4E4E7",
+      "primary": "#09090B",
+      "primary_foreground": "#FFFFFF",
+      "accent_qa_violation": "#DC2626",
+      "accent_supervisor_violation": "#2563EB",
+      "performance_green": "#16A34A",
+      "performance_yellow": "#CA8A04",
+      "performance_red": "#DC2626"
+    },
+    "rules": {
+      "neutral_tint": "Greys are tinted slightly with blue (cool) to feel structured.",
+      "contrast": "Text over background must be at least 4.5:1. Interactive elements must have clear focus and hover states.",
+      "data_visualization": "Use solid blocks of performance colors, not gradients."
+    }
+  },
+  "layout_and_spacing": {
+    "grid_system": "MODE B: THE CONTROL ROOM GRID (Dense, Data-Heavy). Base grid: grid-cols-1 md:grid-cols-3 lg:grid-cols-4 or 12-column.",
+    "spacing_scale": "p-4, p-6. High density but optical alignment. Internal padding is mandatory for bordered containers to prevent collision.",
+    "rtl_support": {
+      "direction": "Native RTL from the wireframe stage. Use logical properties (e.g., ms-, me-, ps-, pe-) instead of ml-, mr-.",
+      "sidebar": "Right-side navigation for Arabic, Left-side for English.",
+      "alignment": "Start-aligned text (right in Arabic, left in English).",
+      "icons": "Mirror directional icons (chevrons, arrows, etc.) using scale-x-[-1] for RTL.",
+      "numbers": "Keep LTR for numbers even inside RTL text blocks."
+    },
+    "surfaces": "GRID BORDERS (The Technical Look). Flat backgrounds, 1px subtle borders (border-border), no shadows. Max border-radius: 4px."
+  },
+  "components_strategy": {
+    "general": "Shadcn components heavily customized. Cardless structure where possible, using strict grid borders.",
+    "buttons": "Radius max 4px. Solid primary color, sharp hover states.",
+    "tables": "Dense, distinct headers, subtle alternating rows. 1px borders.",
+    "badges": "Sharp edges. Use accent_qa_violation (Red) and accent_supervisor_violation (Blue) respectively.",
+    "inputs": "Use Shadcn Input, Select, Textarea. No native inputs. Square edges."
+  },
+  "motion": {
+    "interactions": "Minimalist. Focus on state changes rather than sweeping animations. Hover borders darken, buttons have subtle scale.",
+    "accessibility": "Respect prefers-reduced-motion."
+  },
+  "icons_and_assets": {
+    "library": "lucide-react (default choice for Shadcn compatibility)",
+    "image_urls": [
+      {
+        "url": "https://static.prod-images.emergentagent.com/jobs/20898118-2a8c-46c7-ad49-6a5f83b1888c/images/8dbe541de3963c497987bfdee238c35bccaef2ab89ba07c6ada027fc37018e78.png",
+        "description": "Minimalist abstract background for login page. Swiss design, neo-brutalist.",
+        "category": "auth_background"
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzB8MHwxfHNlYXJjaHwyfHxwcm9mZXNzaW9uYWwlMjBidXNpbmVzcyUyMHBvcnRyYWl0fGVufDB8fHx8MTc4MDEyOTMxOHww&ixlib=rb-4.1.0&q=85",
+        "description": "Professional female portrait",
+        "category": "avatar_management"
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1560250097-0b93528c311a?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzB8MHwxfHNlYXJjaHwxfHxwcm9mZXNzaW9uYWwlMjBidXNpbmVzcyUyMHBvcnRyYWl0fGVufDB8fHx8MTc4MDEyOTMxOHww&ixlib=rb-4.1.0&q=85",
+        "description": "Professional male portrait",
+        "category": "avatar_supervisor"
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1494790108377-be9c29b29330?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzB8MHwxfHNlYXJjaHwzfHxwcm9mZXNzaW9uYWwlMjBidXNpbmVzcyUyMHBvcnRyYWl0fGVufDB8fHx8MTc4MDEyOTMxOHww&ixlib=rb-4.1.0&q=85",
+        "description": "Professional female portrait",
+        "category": "avatar_qa"
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1676989880361-091e12efc056?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzB8MHwxfHNlYXJjaHw0fHxwcm9mZXNzaW9uYWwlMjBidXNpbmVzcyUyMHBvcnRyYWl0fGVufDB8fHx8MTc4MDEyOTMxOHww&ixlib=rb-4.1.0&q=85",
+        "description": "Professional male portrait",
+        "category": "avatar_agent"
+      }
+    ]
+  },
+  "instructions_to_main_agent": [
+    "You MUST write React components exclusively in .js / .jsx. Do NOT use .tsx or TypeScript.",
+    "Implement a complete RTL (Right-to-Left) toggle mechanism and use logical Tailwind properties (e.g., ms-, me-) for spacing.",
+    "Enforce strict 'Structure Theme' (Swiss Brutalist): high contrast, sharp edges (max 4px radius), grid-based layouts.",
+    "All interactive elements and key information displays MUST include data-testid attributes (e.g., data-testid='agent-violation-card').",
+    "Integrate Shadcn components carefully, modifying their default Tailwind classes to match the rigid, cardless grid structure.",
+    "Build the dashboard routing logic so that the 5 distinct roles (Agent, QA, Supervisor, Management, IT) are directed to their correct views automatically.",
+    "Ensure QA users can upload audio evidence for violations, and agents can view/appeal them within a 48-hour UI lock window."
+  ]
+}
