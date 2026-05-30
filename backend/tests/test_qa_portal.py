@@ -89,11 +89,158 @@ class TestViolationsAccess:
         assert r.status_code == 403
 
     def test_agent_cannot_create_evaluation(self, tokens):
+        crit = {"score": 90, "weight": 20, "notes": ""}
         r = requests.post(f"{API}/evaluations", headers=h(tokens["agent"]["token"]),
                           json={"agent_id": tokens["agent"]["user"]["id"], "month": "2026-01",
-                                "welcome": 90, "tone": 90, "accuracy": 90, "procedures": 90, "closing": 90},
+                                "welcome": crit, "tone": crit, "accuracy": crit, "procedures": crit, "closing": crit},
                           timeout=30)
         assert r.status_code == 403
+
+
+# ---------------- Evaluations: weighted schema ----------------
+class TestEvaluationsWeighted:
+    def test_qa_creates_evaluation_with_weighted_criteria(self, tokens):
+        agent_id = tokens["agent"]["user"]["id"]
+        payload = {
+            "agent_id": agent_id, "month": "2026-02",
+            "welcome":    {"score": 80, "weight": 10, "notes": "ok"},
+            "tone":       {"score": 90, "weight": 20, "notes": "good"},
+            "accuracy":   {"score": 70, "weight": 40, "notes": "needs improvement"},
+            "procedures": {"score": 100, "weight": 20, "notes": "perfect"},
+            "closing":    {"score": 60, "weight": 10, "notes": "abrupt"},
+            "notes": "TEST_eval weighted",
+        }
+        r = requests.post(f"{API}/evaluations", headers=h(tokens["qa"]["token"]),
+                          json=payload, timeout=30)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        # expected weighted: (80*10+90*20+70*40+100*20+60*10)/100 = (800+1800+2800+2000+600)/100 = 80.0
+        assert body["total"] == 80.0
+        assert body["criteria"]["welcome"]["score"] == 80
+        assert body["criteria"]["welcome"]["weight"] == 10
+        assert body["criteria"]["welcome"]["notes"] == "ok"
+
+    def test_qa_creates_evaluation_with_uneven_weights(self, tokens):
+        # Weights don't need to sum to 100 (server uses weighted avg over actual weights)
+        agent_id = tokens["agent"]["user"]["id"]
+        crit = lambda s, w: {"score": s, "weight": w, "notes": ""}
+        payload = {
+            "agent_id": agent_id, "month": "2026-02",
+            "welcome": crit(100, 1), "tone": crit(100, 1), "accuracy": crit(100, 1),
+            "procedures": crit(100, 1), "closing": crit(100, 1), "notes": "all 100s",
+        }
+        r = requests.post(f"{API}/evaluations", headers=h(tokens["qa"]["token"]), json=payload, timeout=30)
+        assert r.status_code == 200
+        assert r.json()["total"] == 100.0
+
+    def test_list_evaluations_criteria_are_objects(self, tokens):
+        r = requests.get(f"{API}/evaluations", headers=h(tokens["qa"]["token"]), timeout=30)
+        assert r.status_code == 200
+        rows = r.json()
+        assert len(rows) >= 1
+        for ev in rows:
+            assert isinstance(ev.get("criteria"), dict), "criteria should be dict"
+            for k in ("welcome", "tone", "accuracy", "procedures", "closing"):
+                assert k in ev["criteria"], f"missing {k}"
+                c = ev["criteria"][k]
+                assert isinstance(c, dict), f"{k} should be dict not number"
+                assert "score" in c and "weight" in c and "notes" in c
+
+
+# ---------------- Monthly reports ----------------
+class TestMonthlyReports:
+    def test_qa_issues_monthly_report_and_notifies_agents(self, tokens):
+        # Read agent notification count before
+        before = requests.get(f"{API}/notifications", headers=h(tokens["agent"]["token"]), timeout=30).json()
+        report_titles_before = sum(1 for n in before if n.get("type") == "report")
+
+        r = requests.post(f"{API}/reports/monthly", headers=h(tokens["qa"]["token"]),
+                          data={"month": "2026-01"}, timeout=30)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["month"] == "2026-01"
+        assert isinstance(body["items"], list) and len(body["items"]) >= 1
+        for item in body["items"]:
+            for k in ("agent_id", "agent_name", "avg_score", "evaluations", "violations"):
+                assert k in item
+        # Verify agent got a report notification
+        after = requests.get(f"{API}/notifications", headers=h(tokens["agent"]["token"]), timeout=30).json()
+        report_titles_after = sum(1 for n in after if n.get("type") == "report")
+        assert report_titles_after > report_titles_before, "agent should receive a 'report' notification"
+
+    def test_non_qa_cannot_issue_monthly_report(self, tokens):
+        r = requests.post(f"{API}/reports/monthly", headers=h(tokens["manager"]["token"]),
+                          data={"month": "2026-01"}, timeout=30)
+        assert r.status_code == 403
+
+    def test_list_reports_by_role(self, tokens):
+        for role in ("qa", "agent", "supervisor", "manager"):
+            r = requests.get(f"{API}/reports/monthly", headers=h(tokens[role]["token"]), timeout=30)
+            assert r.status_code == 200, f"{role} should access reports: {r.status_code}"
+            assert isinstance(r.json(), list)
+
+    def test_it_forbidden_on_reports(self, tokens):
+        r = requests.get(f"{API}/reports/monthly", headers=h(tokens["it"]["token"]), timeout=30)
+        assert r.status_code == 403
+
+
+# ---------------- All comments (management) ----------------
+class TestAllComments:
+    def test_management_can_view_all_comments(self, tokens):
+        r = requests.get(f"{API}/comments", headers=h(tokens["manager"]["token"]), timeout=30)
+        assert r.status_code == 200
+        assert isinstance(r.json(), list)
+
+    def test_non_management_forbidden_on_all_comments(self, tokens):
+        for role in ("qa", "supervisor", "agent", "it"):
+            r = requests.get(f"{API}/comments", headers=h(tokens[role]["token"]), timeout=30)
+            assert r.status_code == 403, f"{role} should be 403, got {r.status_code}"
+
+
+# ---------------- Delete user (IT) ----------------
+class TestDeleteUser:
+    def test_it_can_delete_user_and_not_found_on_subsequent_login(self, tokens):
+        email = f"test_delete_{int(time.time())}@company.com"
+        c = requests.post(f"{API}/users", headers=h(tokens["it"]["token"]),
+                          json={"email": email, "password": "Temp@123", "name": "TEST_del",
+                                "role": "agent"}, timeout=30)
+        assert c.status_code == 200, c.text
+        uid = c.json()["id"]
+        # Delete
+        d = requests.delete(f"{API}/users/{uid}", headers=h(tokens["it"]["token"]), timeout=30)
+        assert d.status_code == 200
+        # Login fails (user gone)
+        l = requests.post(f"{API}/auth/login", json={"email": email, "password": "Temp@123"}, timeout=30)
+        assert l.status_code == 401
+        # Subsequent delete: 404
+        d2 = requests.delete(f"{API}/users/{uid}", headers=h(tokens["it"]["token"]), timeout=30)
+        assert d2.status_code == 404
+
+    def test_non_it_cannot_delete_user(self, tokens):
+        # Try deleting any random uuid as non-IT
+        target = tokens["agent2"]["user"]["id"]
+        for role in ("qa", "supervisor", "manager", "agent"):
+            r = requests.delete(f"{API}/users/{target}", headers=h(tokens[role]["token"]), timeout=30)
+            assert r.status_code == 403, f"{role} got {r.status_code}"
+
+    def test_it_cannot_delete_self(self, tokens):
+        self_id = tokens["it"]["user"]["id"]
+        r = requests.delete(f"{API}/users/{self_id}", headers=h(tokens["it"]["token"]), timeout=30)
+        assert r.status_code == 400
+
+
+# ---------------- Management dashboard rankings ----------------
+class TestManagementRankings:
+    def test_ranking_by_errors_and_performance(self, tokens):
+        r = requests.get(f"{API}/stats", headers=h(tokens["manager"]["token"]), timeout=30)
+        assert r.status_code == 200
+        d = r.json()
+        assert "ranking_by_errors" in d
+        assert "ranking_by_performance" in d
+        viols = [x["violations"] for x in d["ranking_by_errors"]]
+        assert viols == sorted(viols, reverse=True), "ranking_by_errors should be desc"
+        scores = [x["avg_score"] for x in d["ranking_by_performance"]]
+        assert scores == sorted(scores, reverse=True), "ranking_by_performance should be desc"
 
 
 # ---------------- Violations: create / acknowledge / appeal ----------------

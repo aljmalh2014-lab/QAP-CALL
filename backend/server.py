@@ -209,14 +209,19 @@ class PasswordResetIn(BaseModel):
     user_id: str
     new_password: str
 
+class CriterionIn(BaseModel):
+    score: int
+    notes: Optional[str] = ""
+    weight: int  # percentage 0-100; sum of all 5 should equal 100
+
 class EvaluationIn(BaseModel):
     agent_id: str
     month: str  # YYYY-MM
-    welcome: int
-    tone: int
-    accuracy: int
-    procedures: int
-    closing: int
+    welcome: CriterionIn
+    tone: CriterionIn
+    accuracy: CriterionIn
+    procedures: CriterionIn
+    closing: CriterionIn
     notes: Optional[str] = ""
 
 class AppealIn(BaseModel):
@@ -339,17 +344,41 @@ async def reset_password(payload: PasswordResetIn, user: dict = Depends(require_
     await push_notification(payload.user_id, "system", "Password Reset", "Your password was reset by IT.")
     return {"ok": True}
 
+@api_router.delete("/users/{user_id}")
+async def delete_user(user_id: str, user: dict = Depends(require_roles("it"))):
+    if user_id == user["id"]:
+        raise HTTPException(status_code=400, detail="Cannot delete yourself")
+    target = await db.users.find_one({"id": user_id})
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    await db.users.delete_one({"id": user_id})
+    await log_audit(user["id"], user["name"], "delete_user", "user", user_id, {"email": target.get("email")})
+    return {"ok": True}
+
 # -------- Evaluations --------
-def compute_total(e: dict) -> float:
-    return round((e["welcome"] + e["tone"] + e["accuracy"] + e["procedures"] + e["closing"]) / 5.0, 2)
+def compute_weighted_total(criteria: dict) -> float:
+    """criteria: {welcome: {score, weight, notes}, ...}"""
+    total_weight = sum(c.get("weight", 0) for c in criteria.values())
+    if total_weight <= 0:
+        # fallback equal weights
+        scores = [c.get("score", 0) for c in criteria.values()]
+        return round(sum(scores) / max(len(scores), 1), 2)
+    weighted = sum(c.get("score", 0) * c.get("weight", 0) for c in criteria.values())
+    return round(weighted / total_weight, 2)
 
 @api_router.post("/evaluations")
 async def create_evaluation(payload: EvaluationIn, user: dict = Depends(require_roles("qa"))):
     agent = await db.users.find_one({"id": payload.agent_id, "role": "agent"})
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
-    data = payload.model_dump()
-    data["total"] = compute_total(data)
+    criteria = {
+        "welcome": payload.welcome.model_dump(),
+        "tone": payload.tone.model_dump(),
+        "accuracy": payload.accuracy.model_dump(),
+        "procedures": payload.procedures.model_dump(),
+        "closing": payload.closing.model_dump(),
+    }
+    total = compute_weighted_total(criteria)
     doc = {
         "id": str(uuid.uuid4()),
         "agent_id": payload.agent_id,
@@ -357,18 +386,15 @@ async def create_evaluation(payload: EvaluationIn, user: dict = Depends(require_
         "qa_id": user["id"],
         "qa_name": user["name"],
         "month": payload.month,
-        "criteria": {
-            "welcome": payload.welcome, "tone": payload.tone, "accuracy": payload.accuracy,
-            "procedures": payload.procedures, "closing": payload.closing,
-        },
-        "total": data["total"],
+        "criteria": criteria,
+        "total": total,
         "notes": payload.notes or "",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.evaluations.insert_one(doc)
     await log_audit(user["id"], user["name"], "create_evaluation", "evaluation", doc["id"])
     await push_notification(payload.agent_id, "evaluation", "New Evaluation", f"Monthly evaluation for {payload.month} added.", f"/evaluations/{doc['id']}")
-    return {k: v for k, v in doc.items() if k != "_id"}
+    return {k: v for k, v in doc.items() if k not in ("_id",)}
 
 @api_router.get("/evaluations")
 async def list_evaluations(user: dict = Depends(get_current_user)):
@@ -379,6 +405,45 @@ async def list_evaluations(user: dict = Depends(get_current_user)):
         team = await db.users.find({"supervisor_id": user["id"]}).to_list(1000)
         q = {"agent_id": {"$in": [t["id"] for t in team]}}
     rows = await db.evaluations.find(q, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    return rows
+
+@api_router.post("/reports/monthly")
+async def issue_monthly_report(month: str = Form(...), user: dict = Depends(require_roles("qa"))):
+    """Aggregate monthly report for all agents and broadcast notifications."""
+    agents = await db.users.find({"role": "agent"}).to_list(1000)
+    items = []
+    for ag in agents:
+        evs = await db.evaluations.find({"agent_id": ag["id"], "month": month}).to_list(50)
+        vios = await db.violations.count_documents({"agent_id": ag["id"]})
+        avg = round(sum(e["total"] for e in evs) / len(evs), 2) if evs else None
+        items.append({
+            "agent_id": ag["id"], "agent_name": ag["name"],
+            "avg_score": avg, "evaluations": len(evs), "violations": vios,
+        })
+        # Notify each agent
+        await push_notification(
+            ag["id"], "report", "Monthly Report Issued",
+            f"Performance report for {month} is now available.", "/evaluations",
+        )
+    doc = {
+        "id": str(uuid.uuid4()), "month": month, "items": items,
+        "issued_by": user["id"], "issued_by_name": user["name"],
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    }
+    await db.monthly_reports.insert_one(doc)
+    await log_audit(user["id"], user["name"], "issue_monthly_report", "report", doc["id"], {"month": month})
+    return {k: v for k, v in doc.items() if k != "_id"}
+
+@api_router.get("/reports/monthly")
+async def list_monthly_reports(user: dict = Depends(get_current_user)):
+    if user["role"] == "it":
+        raise HTTPException(status_code=403, detail="Forbidden")
+    rows = await db.monthly_reports.find({}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return rows
+
+@api_router.get("/comments")
+async def all_comments(user: dict = Depends(require_roles("management"))):
+    rows = await db.comments.find({}, {"_id": 0}).sort("created_at", -1).limit(500).to_list(500)
     return rows
 
 # -------- Violations --------
@@ -711,12 +776,15 @@ async def stats(user: dict = Depends(get_current_user)):
                 "id": ag["id"], "name": ag["name"], "avg_score": avg,
                 "violations": vios_count, "evaluations": len(evs),
             })
-        ranking.sort(key=lambda x: -x["violations"])
+        ranking_by_errors = sorted(ranking, key=lambda x: -x["violations"])
+        ranking_by_performance = sorted(ranking, key=lambda x: -x["avg_score"])
         out = {
             "agents_count": len(agents),
             "total_violations": await db.violations.count_documents({}),
             "total_evaluations": await db.evaluations.count_documents({}),
-            "ranking": ranking,
+            "ranking": ranking_by_errors,
+            "ranking_by_errors": ranking_by_errors,
+            "ranking_by_performance": ranking_by_performance,
         }
     elif user["role"] == "it":
         out = {
@@ -799,18 +867,27 @@ async def seed():
     users = [it_admin, mgmt, qa1, sup1, sup2, agent1, agent2, agent3, agent4]
     await db.users.insert_many(users)
 
-    # Evaluations (2 months for each agent)
+    # Evaluations (2 months for each agent) with weights + notes per criterion
+    weights = {"welcome": 15, "tone": 20, "accuracy": 30, "procedures": 20, "closing": 15}
+    notes_per_crit = {
+        "welcome": "نص الترحيب المعتمد", "tone": "نبرة هادئة واحترافية",
+        "accuracy": "دقة المعلومة المقدمة", "procedures": "اتباع الإجراءات", "closing": "ختام مهني",
+    }
     for ag in [agent1, agent2, agent3, agent4]:
         for month_off, base in [("2025-12", 80), ("2026-01", 85)]:
             scores = {"welcome": base + 5, "tone": base + 3, "accuracy": base, "procedures": base + 2, "closing": base + 4}
             for k in scores:
                 scores[k] = min(100, max(40, scores[k] + (5 if ag["id"] == agent2["id"] else -3)))
-            total = round(sum(scores.values()) / 5, 2)
+            criteria = {
+                k: {"score": scores[k], "weight": weights[k], "notes": notes_per_crit[k]}
+                for k in scores
+            }
+            total = compute_weighted_total(criteria)
             await db.evaluations.insert_one({
                 "id": str(uuid.uuid4()),
                 "agent_id": ag["id"], "agent_name": ag["name"],
                 "qa_id": qa1["id"], "qa_name": qa1["name"],
-                "month": month_off, "criteria": scores, "total": total,
+                "month": month_off, "criteria": criteria, "total": total,
                 "notes": "تقييم شهري شامل لأداء المكالمات.",
                 "created_at": now.isoformat(),
             })

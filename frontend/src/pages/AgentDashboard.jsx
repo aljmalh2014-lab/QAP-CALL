@@ -4,7 +4,7 @@ import { useAuth } from "../lib/AuthContext";
 import { KPI, PerformanceBadge, SourceBadge, StatusPill, perfBg } from "../components/Badges";
 import { Button } from "../components/ui/button";
 import { Textarea } from "../components/ui/textarea";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "../components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "../components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { toast } from "sonner";
@@ -15,8 +15,13 @@ const hoursLeft = (iso) => {
   return Math.max(0, Math.floor(ms / 3600000));
 };
 
+// Read criterion compatibly: criterion can be {score,weight,notes} OR a plain number
+const cScore = (c) => (typeof c === "number" ? c : c?.score ?? 0);
+const cWeight = (c) => (typeof c === "number" ? 20 : c?.weight ?? 0);
+const cNotes = (c) => (typeof c === "number" ? "" : c?.notes ?? "");
+
 export default function AgentDashboard() {
-  const { t, user, fetchNotifs } = useAuth();
+  const { t, fetchNotifs } = useAuth();
   const [stats, setStats] = useState({});
   const [vios, setVios] = useState([]);
   const [evals, setEvals] = useState([]);
@@ -33,6 +38,7 @@ export default function AgentDashboard() {
 
   const filtered = useMemo(() => {
     if (filter === "all") return vios;
+    if (filter === "supervised") return vios.filter((v) => v.source === "supervisor");
     return vios.filter((v) => v.call_status === filter);
   }, [vios, filter]);
 
@@ -40,12 +46,10 @@ export default function AgentDashboard() {
     try { await api.post(`/violations/${v.id}/acknowledge`); toast.success(t("acknowledged")); load(); }
     catch (e) { toast.error(formatErr(e)); }
   };
-
   const openDetails = async (v) => {
     const { data } = await api.get(`/violations/${v.id}`);
     setSelected(data); setAppealText(""); setCommentText("");
   };
-
   const fileAppeal = async () => {
     try {
       await api.post(`/violations/${selected.id}/appeals`, { reason: appealText });
@@ -53,7 +57,6 @@ export default function AgentDashboard() {
       setSelected(null); load(); fetchNotifs();
     } catch (e) { toast.error(formatErr(e)); }
   };
-
   const addComment = async () => {
     try {
       await api.post(`/violations/${selected.id}/comments`, { text: commentText });
@@ -84,12 +87,13 @@ export default function AgentDashboard() {
           <div className="flex items-center justify-between mb-4">
             <div className="font-display text-lg font-bold">{t("violations")}</div>
             <Select value={filter} onValueChange={setFilter}>
-              <SelectTrigger className="w-44 rounded-[4px]" data-testid="filter-calls"><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-52 rounded-[4px]" data-testid="filter-calls"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{t("overview")}</SelectItem>
                 <SelectItem value="successful">{t("successful")}</SelectItem>
                 <SelectItem value="failed">{t("failed")}</SelectItem>
                 <SelectItem value="needs_improvement">{t("needs_improvement")}</SelectItem>
+                <SelectItem value="supervised">{t("reviewedBySupervisor")}</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -131,17 +135,23 @@ export default function AgentDashboard() {
             {evals.length === 0 && <div className="text-[var(--ink-soft)]">{t("noData")}</div>}
             {evals.map((e) => (
               <div key={e.id} className="border border-[var(--line)] rounded-[4px] p-4" data-testid={`eval-${e.id}`}>
-                <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center justify-between mb-3">
                   <div className="font-bold">{e.month}</div>
                   <PerformanceBadge score={e.total} />
                 </div>
-                <div className="grid grid-cols-5 gap-2 text-xs">
-                  {Object.entries(e.criteria).map(([k, v]) => (
-                    <div key={k} className="text-center">
-                      <div className={`${perfBg(v)} font-bold py-1 rounded-[3px]`}>{v}</div>
-                      <div className="text-[10px] mt-1 text-[var(--ink-soft)]">{t(k === "welcome" ? "welcome_criterion" : k)}</div>
-                    </div>
-                  ))}
+                <div className="space-y-2">
+                  {["welcome", "tone", "accuracy", "procedures", "closing"].map((k) => {
+                    const c = e.criteria?.[k] || 0;
+                    const s = cScore(c), w = cWeight(c), n = cNotes(c);
+                    return (
+                      <div key={k} className="flex items-center gap-3 text-xs border-b border-[var(--line)] pb-2">
+                        <div className="w-24 font-semibold">{t(k === "welcome" ? "welcome_criterion" : k)}</div>
+                        <div className={`${perfBg(s)} px-2 py-1 font-bold rounded-[3px] min-w-12 text-center tabular-nums`}>{s}</div>
+                        <div className="text-[10px] text-[var(--ink-soft)] tabular-nums">×{w}%</div>
+                        {n && <div className="flex-1 text-[var(--ink-soft)] truncate">{n}</div>}
+                      </div>
+                    );
+                  })}
                 </div>
                 {e.notes && <div className="text-xs text-[var(--ink-soft)] mt-3 pt-3 border-t border-[var(--line)]">{e.notes}</div>}
               </div>
@@ -169,18 +179,15 @@ export default function AgentDashboard() {
                   <div className="text-sm">{selected.description}</div>
                 </div>
                 {selected.recording_path && (
-                  <a
-                    href={`${process.env.REACT_APP_BACKEND_URL}/api/files/recording/${selected.id}`}
-                    target="_blank" rel="noreferrer"
-                    onClick={(e) => {
-                      e.preventDefault();
+                  <button
+                    onClick={() => {
                       api.get(`/files/recording/${selected.id}`, { responseType: "blob" }).then((res) => {
                         const url = URL.createObjectURL(res.data);
                         window.open(url, "_blank");
                       });
                     }}
                     className="inline-block text-sm border border-[var(--line)] px-3 py-2 rounded-[4px] hover:bg-[var(--bg)]"
-                  >🎧 {t("listen")}</a>
+                  >🎧 {t("listen")}</button>
                 )}
 
                 <div className="border border-[var(--line)] p-3 rounded-[4px]">

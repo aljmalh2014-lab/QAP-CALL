@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Dialog
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../components/ui/tabs";
 import { toast } from "sonner";
-import { UserPlus, Snowflake, Sun, KeyRound, Database } from "lucide-react";
+import { UserPlus, Snowflake, Sun, KeyRound, Database, Trash2 } from "lucide-react";
 
 export default function ITDashboard() {
   const { t } = useAuth();
@@ -39,6 +39,11 @@ export default function ITDashboard() {
   };
   const toggleFreeze = async (u) => {
     try { await api.patch(`/users/${u.id}`, { frozen: !u.frozen }); toast.success(t("submit")); load(); }
+    catch (e) { toast.error(formatErr(e)); }
+  };
+  const deleteUser = async (u) => {
+    if (!window.confirm(`${t("confirmDelete")}\n${u.name} (${u.email})`)) return;
+    try { await api.delete(`/users/${u.id}`); toast.success(t("submit")); load(); }
     catch (e) { toast.error(formatErr(e)); }
   };
   const resetPwd = async () => {
@@ -115,6 +120,7 @@ export default function ITDashboard() {
                       {u.frozen ? <><Sun size={14} className="me-1" />{t("unfreeze")}</> : <><Snowflake size={14} className="me-1" />{t("freeze")}</>}
                     </Button>
                     <Button size="sm" variant="outline" className="rounded-[4px]" onClick={() => { setOpenReset(u); setNewPwd(""); }} data-testid={`btn-reset-${u.id}`}><KeyRound size={14} className="me-1" />{t("resetPassword")}</Button>
+                    <Button size="sm" variant="outline" className="rounded-[4px] border-[var(--accent-qa)] text-[var(--accent-qa)] hover:bg-red-50" onClick={() => deleteUser(u)} data-testid={`btn-delete-${u.id}`}><Trash2 size={14} className="me-1" />{t("delete")}</Button>
                   </td>
                 </tr>
               ))}
