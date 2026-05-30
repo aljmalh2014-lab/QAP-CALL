@@ -279,6 +279,13 @@ def _supervisor_review(tokens, vid, sup_role="supervisor", text="TEST_coaching r
     return r
 
 
+def _supervisor_object(tokens, vid, sup_role="supervisor", text="TEST_objection reason"):
+    r = requests.post(f"{API}/violations/{vid}/supervisor-object",
+                      headers=h(tokens[sup_role]["token"]),
+                      json={"text": text}, timeout=30)
+    return r
+
+
 @pytest.fixture(scope="session")
 def created_violation(tokens):
     """QA creates a violation for agent1 → status=under_review (NEW lifecycle)."""
@@ -339,14 +346,18 @@ class TestAcknowledgeAndAppeal:
         r = requests.post(f"{API}/violations/{v['id']}/appeals", headers=h(tokens["agent"]["token"]),
                           json={"reason": "trying early"}, timeout=30)
         assert r.status_code == 400
-        assert "supervisor" in r.json().get("detail", "").lower()
+        detail = r.json().get("detail", "").lower()
+        # NEW message: "Appeal locked: awaiting supervisor approval"
+        assert "supervisor" in detail and "approval" in detail, f"Expected approval wording, got: {detail}"
 
     def test_acknowledge_locked_when_under_review(self, tokens):
         """NEW: Agent cannot acknowledge until supervisor reviews."""
         v = _create_qa_violation(tokens, "agent", description="TEST_ack_locked")
         r = requests.post(f"{API}/violations/{v['id']}/acknowledge", headers=h(tokens["agent"]["token"]), timeout=30)
         assert r.status_code == 400
-        assert "supervisor" in r.json().get("detail", "").lower()
+        detail = r.json().get("detail", "").lower()
+        # NEW message: "Awaiting supervisor approval"
+        assert "supervisor" in detail and "approval" in detail, f"Expected approval wording, got: {detail}"
 
     def test_agent_acknowledges_after_supervisor_review(self, tokens):
         v = _create_qa_violation(tokens, "agent", description="TEST_ack flow")
@@ -455,6 +466,8 @@ class TestSupervisorReview:
         assert g["supervisor_reviewed"] is True
         assert g["status"] == "open"
         assert g.get("supervisor_review_at")
+        # NEW: supervisor-review sets supervisor_decision='approved'
+        assert g.get("supervisor_decision") == "approved"
 
     def test_supervisor_review_non_team_forbidden(self, tokens):
         # Create violation on agent1 (sup1 team). Have sup2 try to review → 403.
@@ -659,3 +672,140 @@ class TestKnowledge:
         r = requests.post(f"{API}/knowledge", headers=h(tokens["manager"]["token"]),
                           json={"title": "no", "content": "x", "category": "test"}, timeout=30)
         assert r.status_code == 403
+
+
+# ---------------- NEW: Supervisor OBJECT (dismiss) lifecycle ----------------
+class TestSupervisorObject:
+    def test_supervisor_object_success_dismisses_violation(self, tokens):
+        """Supervisor objects to a QA violation -> 200, comment.is_objection=true,
+        DB violation status='dismissed', supervisor_reviewed=true, supervisor_decision='objected'."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_obj_success")
+        r = _supervisor_object(tokens, v["id"], text="TEST_objection_reason call was actually fine")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body.get("ok") is True
+        comment = body.get("comment", {})
+        assert comment.get("is_objection") is True
+        assert comment.get("user_role") == "supervisor"
+        assert comment.get("text") == "TEST_objection_reason call was actually fine"
+        # Verify DB state
+        g = requests.get(f"{API}/violations/{v['id']}", headers=h(tokens["qa"]["token"]), timeout=30).json()
+        assert g["status"] == "dismissed", f"expected dismissed, got {g['status']}"
+        assert g["supervisor_reviewed"] is True
+        assert g.get("supervisor_decision") == "objected"
+        assert g.get("supervisor_review_at")
+
+    def test_supervisor_object_empty_text_rejected(self, tokens):
+        """Whitespace-only text returns 400 'Objection reason is required'."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_obj_empty")
+        r = _supervisor_object(tokens, v["id"], text="   ")
+        assert r.status_code == 400
+        assert "objection reason is required" in r.json().get("detail", "").lower()
+
+    def test_supervisor_object_missing_text_rejected(self, tokens):
+        """Empty string text returns 400 'Objection reason is required'."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_obj_blank")
+        r = _supervisor_object(tokens, v["id"], text="")
+        assert r.status_code == 400
+        assert "objection reason is required" in r.json().get("detail", "").lower()
+
+    def test_supervisor_object_non_team_forbidden(self, tokens):
+        """sup2 objects to agent1 (sup1 team) violation -> 403 'Agent not in your team'."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_obj_non_team")
+        r = _supervisor_object(tokens, v["id"], sup_role="sup2", text="should fail")
+        assert r.status_code == 403
+        assert "team" in r.json().get("detail", "").lower()
+
+    def test_supervisor_cannot_object_to_own_violation(self, tokens):
+        """source='supervisor' violation -> object returns 400 'Cannot object to your own violation'."""
+        # Supervisor1 creates a violation against agent1 (own team) - this is source='supervisor'.
+        agent_id = tokens["agent"]["user"]["id"]
+        files = {"recording": ("own_call.mp3", io.BytesIO(b"SUPSELF" * 60), "audio/mpeg")}
+        data = {"agent_id": agent_id, "call_status": "failed", "call_date": "2026-01-18",
+                "description": "TEST_obj_own_source", "severity": "low"}
+        cr = requests.post(f"{API}/violations", headers=h(tokens["supervisor"]["token"]),
+                           data=data, files=files, timeout=60)
+        assert cr.status_code == 200, cr.text
+        v = cr.json()
+        assert v["source"] == "supervisor"
+        # Now supervisor1 tries to object to their own violation
+        r = _supervisor_object(tokens, v["id"], text="changing mind")
+        assert r.status_code == 400, f"expected 400, got {r.status_code} {r.text}"
+        detail = r.json().get("detail", "").lower()
+        assert "cannot object to your own violation" in detail, (
+            f"expected 'Cannot object to your own violation' but got: {detail}")
+
+    def test_supervisor_object_already_reviewed_rejected(self, tokens):
+        """If supervisor already reviewed/approved, object returns 400 'Already reviewed'."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_obj_already_reviewed")
+        rr = _supervisor_review(tokens, v["id"], text="coach approved")
+        assert rr.status_code == 200, rr.text
+        # Try to object after approve
+        r = _supervisor_object(tokens, v["id"], text="changed mind, want to dismiss")
+        assert r.status_code == 400
+        assert "already reviewed" in r.json().get("detail", "").lower()
+
+    def test_supervisor_object_twice_rejected(self, tokens):
+        """Second object call on same violation returns 400 'Already reviewed'."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_obj_twice")
+        r1 = _supervisor_object(tokens, v["id"], text="first object")
+        assert r1.status_code == 200, r1.text
+        r2 = _supervisor_object(tokens, v["id"], text="second object")
+        assert r2.status_code == 400
+        assert "already reviewed" in r2.json().get("detail", "").lower()
+
+    def test_supervisor_review_after_object_rejected(self, tokens):
+        """Cannot supervisor-review after object - 400 'Already reviewed'."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_review_after_object")
+        ro = _supervisor_object(tokens, v["id"], text="dismissed first")
+        assert ro.status_code == 200, ro.text
+        rr = _supervisor_review(tokens, v["id"], text="too late")
+        assert rr.status_code == 400
+        assert "already reviewed" in rr.json().get("detail", "").lower()
+
+    def test_non_supervisor_cannot_call_supervisor_object(self, tokens):
+        """agent/qa/manager/it all -> 403."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_obj_role_block")
+        for role in ("agent", "qa", "manager", "it"):
+            r = requests.post(f"{API}/violations/{v['id']}/supervisor-object",
+                              headers=h(tokens[role]["token"]),
+                              json={"text": "x"}, timeout=30)
+            assert r.status_code == 403, f"{role} should be 403, got {r.status_code}: {r.text}"
+
+    def test_acknowledge_blocked_after_object(self, tokens):
+        """After object, POST /api/violations/{id}/acknowledge by agent
+        returns 400 'Violation dismissed by supervisor'."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_ack_after_object")
+        ro = _supervisor_object(tokens, v["id"], text="dismissed - acknowledged blocked")
+        assert ro.status_code == 200, ro.text
+        r = requests.post(f"{API}/violations/{v['id']}/acknowledge",
+                          headers=h(tokens["agent"]["token"]), timeout=30)
+        assert r.status_code == 400
+        assert "dismissed by supervisor" in r.json().get("detail", "").lower()
+
+    def test_agent_appeal_blocked_after_object(self, tokens):
+        """After object, agent POST /api/violations/{id}/appeals returns 400 'Violation dismissed by supervisor'."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_agent_appeal_after_object")
+        ro = _supervisor_object(tokens, v["id"], text="dismissed - agent appeal blocked")
+        assert ro.status_code == 200, ro.text
+        r = requests.post(f"{API}/violations/{v['id']}/appeals",
+                          headers=h(tokens["agent"]["token"]),
+                          json={"reason": "trying to appeal dismissed"}, timeout=30)
+        assert r.status_code == 400
+        assert "dismissed by supervisor" in r.json().get("detail", "").lower()
+
+    def test_supervisor_on_behalf_appeal_blocked_after_object(self, tokens):
+        """After object, supervisor POST /api/violations/{id}/appeals returns 400 'Violation dismissed by supervisor'."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_sup_appeal_after_object")
+        ro = _supervisor_object(tokens, v["id"], text="dismissed - supervisor appeal blocked")
+        assert ro.status_code == 200, ro.text
+        r = requests.post(f"{API}/violations/{v['id']}/appeals",
+                          headers=h(tokens["supervisor"]["token"]),
+                          json={"reason": "on behalf of dismissed"}, timeout=30)
+        assert r.status_code == 400
+        assert "dismissed by supervisor" in r.json().get("detail", "").lower()
+
+    def test_supervisor_object_not_found_for_invalid_id(self, tokens):
+        r = _supervisor_object(tokens, "non-existent-id-xyz", text="nope")
+        assert r.status_code == 404
+

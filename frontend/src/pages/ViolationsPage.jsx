@@ -9,7 +9,7 @@ import { Label } from "../components/ui/label";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "../components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../components/ui/select";
 import { toast } from "sonner";
-import { AlertTriangle, Clock, Check, Megaphone, ShieldCheck, FileAudio, Plus, MessageSquare } from "lucide-react";
+import { AlertTriangle, Clock, Check, Megaphone, ShieldCheck, FileAudio, Plus, MessageSquare, X } from "lucide-react";
 
 const hoursLeft = (iso) => {
   const ms = new Date(iso).getTime() - Date.now();
@@ -27,9 +27,13 @@ export default function ViolationsPage() {
   const [openVio, setOpenVio] = useState(false);
   const [vForm, setVForm] = useState({ agent_id: "", call_status: "failed", call_date: "", description: "", severity: "medium", file: null });
 
-  // Supervisor: review + coaching comment dialog
+  // Supervisor: review + coaching comment dialog (approve)
   const [reviewOpen, setReviewOpen] = useState(null);
   const [reviewText, setReviewText] = useState("");
+
+  // Supervisor: object dialog (dismiss the QA violation)
+  const [objectOpen, setObjectOpen] = useState(null);
+  const [objectText, setObjectText] = useState("");
 
   // Agent appeal / Supervisor on-behalf appeal
   const [appealText, setAppealText] = useState("");
@@ -70,8 +74,18 @@ export default function ViolationsPage() {
     if (!reviewText.trim()) { toast.error(t("coachingComment")); return; }
     try {
       await api.post(`/violations/${reviewOpen.id}/supervisor-review`, { text: reviewText, is_coaching: true });
-      toast.success(t("reviewSubmitted"));
+      toast.success(t("supervisorApproved"));
       setReviewOpen(null); setReviewText("");
+      load();
+    } catch (e) { toast.error(formatErr(e)); }
+  };
+
+  const submitObject = async () => {
+    if (!objectText.trim()) { toast.error(t("objectionReason")); return; }
+    try {
+      await api.post(`/violations/${objectOpen.id}/supervisor-object`, { text: objectText });
+      toast.success(t("violationDismissed"));
+      setObjectOpen(null); setObjectText("");
       load();
     } catch (e) { toast.error(formatErr(e)); }
   };
@@ -196,9 +210,12 @@ export default function ViolationsPage() {
                   )}
                 </td>}
                 <td className="p-3 text-end">
-                  <div className="flex gap-1 justify-end">
-                    {isSupervisor && v.status === "under_review" && (
-                      <Button size="sm" className="rounded-[4px] bg-[var(--accent-sup)] text-white" onClick={() => { setReviewOpen(v); setReviewText(""); }} data-testid={`btn-review-${v.id}`}><ShieldCheck size={14} className="me-1" />{t("reviewAndComment")}</Button>
+                  <div className="flex gap-1 justify-end flex-wrap">
+                    {isSupervisor && v.status === "under_review" && v.source === "qa" && (
+                      <>
+                        <Button size="sm" className="rounded-[4px] bg-[var(--perf-green)] text-white" onClick={() => { setReviewOpen(v); setReviewText(""); }} data-testid={`btn-approve-${v.id}`}><Check size={14} className="me-1" />{t("approve")}</Button>
+                        <Button size="sm" variant="outline" className="rounded-[4px] border-[var(--accent-qa)] text-[var(--accent-qa)] hover:bg-red-50" onClick={() => { setObjectOpen(v); setObjectText(""); }} data-testid={`btn-object-${v.id}`}><X size={14} className="me-1" />{t("objectViolation")}</Button>
+                      </>
                     )}
                     <Button size="sm" variant="outline" className="rounded-[4px]" onClick={() => openDetails(v)} data-testid={`open-${v.id}`}>{t("details")}</Button>
                   </div>
@@ -209,10 +226,10 @@ export default function ViolationsPage() {
         </table>
       </div>
 
-      {/* Supervisor Review Dialog */}
+      {/* Supervisor Approve Dialog */}
       <Dialog open={!!reviewOpen} onOpenChange={(o) => !o && setReviewOpen(null)}>
         <DialogContent className="rounded-[4px]">
-          <DialogHeader><DialogTitle className="font-display">{t("reviewAndComment")}</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle className="font-display flex items-center gap-2"><Check size={20} className="text-[var(--perf-green)]" />{t("approveViolation")}</DialogTitle></DialogHeader>
           {reviewOpen && (
             <div className="space-y-3">
               <div className="border-s-2 border-[var(--accent-qa)] ps-3 text-sm">
@@ -221,10 +238,29 @@ export default function ViolationsPage() {
               </div>
               <Label className="text-xs font-bold uppercase tracking-wider">{t("coachingComment")}</Label>
               <Textarea value={reviewText} onChange={(e) => setReviewText(e.target.value)} className="rounded-[4px]" rows={5} data-testid="review-text" placeholder={t("coachingComment")} />
-              <div className="text-xs text-[var(--ink-soft)]">{t("reviewSubmitted")} • {t("appealWindow")}: 48h</div>
+              <div className="text-xs text-[var(--ink-soft)]">{t("supervisorApproved")} • {t("appealWindow")}: 48h</div>
             </div>
           )}
-          <DialogFooter><Button onClick={submitReview} disabled={!reviewText.trim()} className="rounded-[4px] bg-[var(--ink)] text-white" data-testid="btn-submit-review">{t("submit")}</Button></DialogFooter>
+          <DialogFooter><Button onClick={submitReview} disabled={!reviewText.trim()} className="rounded-[4px] bg-[var(--perf-green)] text-white" data-testid="btn-submit-review"><Check size={14} className="me-1" />{t("approve")}</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Supervisor Object Dialog */}
+      <Dialog open={!!objectOpen} onOpenChange={(o) => !o && setObjectOpen(null)}>
+        <DialogContent className="rounded-[4px]">
+          <DialogHeader><DialogTitle className="font-display flex items-center gap-2"><X size={20} className="text-[var(--accent-qa)]" />{t("objectViolation")}</DialogTitle></DialogHeader>
+          {objectOpen && (
+            <div className="space-y-3">
+              <div className="border-s-2 border-[var(--accent-qa)] ps-3 text-sm">
+                <div className="font-bold">{objectOpen.agent_name}</div>
+                <div className="text-[var(--ink-soft)]">{objectOpen.description}</div>
+              </div>
+              <Label className="text-xs font-bold uppercase tracking-wider">{t("objectionReason")}</Label>
+              <Textarea value={objectText} onChange={(e) => setObjectText(e.target.value)} className="rounded-[4px]" rows={5} data-testid="object-text" placeholder={t("objectionReason")} />
+              <div className="text-xs text-[var(--ink-soft)]">{t("violationDismissed")}</div>
+            </div>
+          )}
+          <DialogFooter><Button onClick={submitObject} disabled={!objectText.trim()} className="rounded-[4px] bg-[var(--accent-qa)] text-white" data-testid="btn-submit-object"><X size={14} className="me-1" />{t("objectViolation")}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -254,7 +290,13 @@ export default function ViolationsPage() {
                 {!selected.supervisor_reviewed && (
                   <div className="border border-amber-300 bg-amber-50 p-3 rounded-[4px] text-sm flex items-center gap-2">
                     <ShieldCheck size={16} className="text-amber-700" />
-                    <span className="text-amber-900 font-semibold">{t("appealLocked")}</span>
+                    <span className="text-amber-900 font-semibold">{t("awaitingApproval")}</span>
+                  </div>
+                )}
+                {selected.status === "dismissed" && (
+                  <div className="border border-zinc-300 bg-zinc-100 p-3 rounded-[4px] text-sm flex items-center gap-2">
+                    <X size={16} className="text-zinc-700" />
+                    <span className="text-zinc-900 font-semibold">{t("violationDismissed")}</span>
                   </div>
                 )}
 
@@ -262,8 +304,8 @@ export default function ViolationsPage() {
                   <div className="text-[11px] uppercase tracking-wider text-[var(--ink-soft)] font-bold mb-2">{t("comment")}</div>
                   <div className="space-y-2 max-h-40 overflow-auto">
                     {(selected.comments || []).map((c) => (
-                      <div key={c.id} className="text-sm border-s-2 ps-3 py-1" style={{ borderColor: c.is_review ? "var(--accent-sup)" : c.is_coaching ? "var(--accent-sup)" : "var(--line)" }}>
-                        <div className="font-semibold text-xs">{c.user_name} • {t(c.user_role)}{c.is_review ? ` • ${t("reviewedBy")}` : c.is_coaching ? ` • ${t("coachingComment")}` : ""}</div>
+                      <div key={c.id} className="text-sm border-s-2 ps-3 py-1" style={{ borderColor: c.is_objection ? "var(--accent-qa)" : (c.is_review || c.is_coaching) ? "var(--accent-sup)" : "var(--line)" }}>
+                        <div className="font-semibold text-xs">{c.user_name} • {t(c.user_role)}{c.is_objection ? ` • ${t("objectionReason")}` : c.is_review ? ` • ${t("approve")}` : c.is_coaching ? ` • ${t("coachingComment")}` : ""}</div>
                         <div>{c.text}</div>
                       </div>
                     ))}
@@ -285,7 +327,7 @@ export default function ViolationsPage() {
                     {selected.appeals[0].qa_response && <div className="text-xs mt-2">{t("response")}: {selected.appeals[0].qa_response}</div>}
                   </div>
                 ) : (
-                  selected.supervisor_reviewed && hoursLeft(selected.appeal_deadline) > 0 && selected.status !== "acknowledged" && (isAgent || isSupervisor) && (
+                  selected.supervisor_reviewed && selected.status !== "dismissed" && hoursLeft(selected.appeal_deadline) > 0 && selected.status !== "acknowledged" && (isAgent || isSupervisor) && (
                     <div className="border border-[var(--line)] p-3 rounded-[4px]">
                       <div className="text-[11px] uppercase tracking-wider text-[var(--ink-soft)] font-bold mb-2 flex items-center gap-2">
                         <Megaphone size={14} />{isSupervisor ? t("fileOnBehalf") : t("fileAppeal")}
@@ -299,7 +341,7 @@ export default function ViolationsPage() {
                 )}
               </div>
               <DialogFooter>
-                {isAgent && selected.supervisor_reviewed && selected.status !== "acknowledged" && !selected.appeals?.length && (
+                {isAgent && selected.supervisor_reviewed && selected.status !== "dismissed" && selected.status !== "acknowledged" && !selected.appeals?.length && (
                   <Button onClick={acknowledge} className="rounded-[4px] bg-[var(--ink)] text-white" data-testid="btn-acknowledge"><Check size={14} className="me-1" />{t("acknowledge")}</Button>
                 )}
               </DialogFooter>

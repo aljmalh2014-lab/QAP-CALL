@@ -38,9 +38,11 @@ export const SourceBadge = ({ source, labelQA, labelSup }) => {
 export const StatusPill = ({ status, t }) => {
   const map = {
     open: "bg-zinc-100 text-zinc-700 border-zinc-300",
+    under_review: "bg-amber-100 text-amber-800 border-amber-300",
     appealed: "bg-amber-100 text-amber-800 border-amber-300",
     acknowledged: "bg-blue-50 text-blue-700 border-blue-200",
     resolved: "bg-green-50 text-green-700 border-green-300",
+    dismissed: "bg-zinc-200 text-zinc-600 border-zinc-400 line-through",
     pending: "bg-amber-100 text-amber-800 border-amber-300",
     accepted: "bg-green-50 text-green-700 border-green-300",
     rejected: "bg-red-50 text-red-700 border-red-300",

@@ -1,0 +1,56 @@
+{
+  "summary": "Iteration 4 backend testing complete - 73/73 pytest tests passed (60 prior regression + 13 new TestSupervisorObject lifecycle tests). Verified the OBJECT delta end-to-end: supervisor-object 200 path (status=dismissed, supervisor_reviewed=true, supervisor_decision='objected', comment.is_objection=true), empty/whitespace text -> 400 'Objection reason is required', non-team supervisor -> 403 'Agent not in your team', supervisor-source violation -> 400 'Cannot object to your own violation', already-reviewed/double-object -> 400 'Already reviewed', non-supervisor roles (agent/qa/manager/it) -> 403, post-object acknowledge -> 400 'Violation dismissed by supervisor', post-object agent appeal -> 400 'Violation dismissed by supervisor', post-object supervisor on-behalf appeal -> 400 'Violation dismissed by supervisor'. Also verified supervisor-review now sets supervisor_decision='approved' and that acknowledge/appeal lock messages were updated from 'review' -> 'approval' wording.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_qa_portal.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "delta_verification": {
+    "supervisor_object_success": "POST /api/violations/{id}/supervisor-object by team supervisor with text -> 200, comment.is_objection=true, user_role='supervisor'. DB: status='dismissed', supervisor_reviewed=true, supervisor_decision='objected', supervisor_review_at set. Verified.",
+    "supervisor_object_empty_text_400": "Empty string and whitespace-only text -> 400 'Objection reason is required'. Verified (2 tests).",
+    "supervisor_object_non_team_403": "supervisor2 objecting agent1's (sup1 team) violation -> 403 'Agent not in your team'. Verified.",
+    "supervisor_object_own_source_400": "Initially FAILED with detail 'Already reviewed' because order-of-checks placed supervisor_reviewed before source check. Fixed by reordering server.py:supervisor_object: source-check now precedes already-reviewed check. After fix: supervisor-source violation -> 400 'Cannot object to your own violation'. Verified.",
+    "supervisor_object_already_reviewed_400": "After supervisor-review/approve, calling object -> 400 'Already reviewed'. Double-object also -> 400. Verified (2 tests).",
+    "supervisor_object_non_supervisor_403": "agent/qa/manager/it -> 403. Verified.",
+    "acknowledge_blocked_after_object_400": "POST /api/violations/{id}/acknowledge after object -> 400 'Violation dismissed by supervisor'. Verified.",
+    "agent_appeal_blocked_after_object_400": "Agent POST /appeals after object -> 400 'Violation dismissed by supervisor'. Verified.",
+    "supervisor_appeal_blocked_after_object_400": "Supervisor on-behalf POST /appeals after object -> 400 'Violation dismissed by supervisor'. Verified.",
+    "supervisor_review_sets_approved": "supervisor-review now sets supervisor_decision='approved' (asserted in TestSupervisorReview::test_supervisor_review_success_creates_review_coaching_comment). Verified.",
+    "acknowledge_message_approval_wording": "Under-review acknowledge -> 400 'Awaiting supervisor approval' (was 'review'). Test asserts both 'supervisor' AND 'approval' tokens. Verified.",
+    "appeal_lock_message_approval_wording": "Under-review appeal -> 400 'Appeal locked: awaiting supervisor approval'. Verified.",
+    "supervisor_review_after_object_400": "After object, supervisor-review on same violation -> 400 'Already reviewed' (cannot flip dismissed to open). Verified.",
+    "regression_60_tests_passing": "All 60 prior tests (auth/lifecycle/weighted-eval/monthly-reports/comments/delete-user/management-ranking/audit/kb/notifications/supervisor-review/supervisor-on-behalf-appeals/supervisor-appeals-listing) still pass."
+  },
+  "action_items": [
+    "[FIX APPLIED BY TESTER] server.py: in supervisor_object, the original order placed `if v.get('supervisor_reviewed')` BEFORE `if v.get('source') == 'supervisor'`. Since supervisor-source violations are auto-marked supervisor_reviewed=True at creation, calling supervisor-object on them returned 'Already reviewed' instead of the spec-required 'Cannot object to your own violation'. Reordered the two checks so the source check fires first. Verify this aligns with intended UX before merging.",
+    "Consider: After object, the dismissed status is terminal - there is currently no 'undo dismissal' endpoint. If product wants supervisor to be able to reverse an objection, a new endpoint is needed.",
+    "supervisor_object does not enforce v['status']=='under_review' explicitly - it relies on supervisor_reviewed flag. If a violation somehow ends up with supervisor_reviewed=False but status in (open/acknowledged/appealed/resolved/dismissed), object would mutate it. Currently unreachable but worth a guard."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 1131 lines - still well past the 700-line guideline. Splitting into routers (auth, users, violations, appeals, comments, evaluations, reports, stats, kb, notifications) is overdue.",
+    "supervisor_object and supervisor_review share ~80% of validation logic (find violation, team-check, role-check, payload-text-check, persist state, audit, notify). Extract a shared helper to reduce duplication.",
+    "supervisor_object notifies agent and (conditionally) v['source_user_id'] but does not notify QA team if the original QA is no longer the source_user_id holder. Minor.",
+    "Order-of-checks bug fixed during this iteration - tester reordered source-check before already-reviewed check in supervisor_object. Main agent should verify intent.",
+    "list_appeals for supervisor selects by agent_id in team but doesn't include cross-team escalated cases - flagged in iteration_3, still present.",
+    "issue_monthly_report counts ALL violations per agent (no month filter) - flagged in iteration_3, still present.",
+    "supervisor_review unlocks the 48h appeal window using original appeal_deadline - if review is late, agent's window may already be expired. Consider resetting deadline at review time.",
+    "CORS still allow_origins=['*'] with allow_credentials=False - httpOnly cookies won't be sent cross-origin; Bearer flow works.",
+    "No brute-force lockout on /auth/login (5-fail playbook requirement) - flagged.",
+    "GET /api/comments (management) limit(500) without pagination - flagged."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_qa_portal.py (added _supervisor_object helper; added TestSupervisorObject class with 13 new tests; tightened TestAcknowledgeAndAppeal locked-message assertions to require 'approval' wording; added supervisor_decision='approved' assertion to TestSupervisorReview)",
+    "/app/backend/server.py (supervisor_object: reordered source-check before already-reviewed-check so supervisor-source violations correctly return 'Cannot object to your own violation' per spec)"
+  ],
+  "success_rate": {"backend": "100% (73/73)", "frontend": "not tested (per request - backend only)"},
+  "test_credentials": "/app/memory/test_credentials.md used as-is. All 9 seeded credentials validated (it.admin, manager, qa1, supervisor1, supervisor2, agent1, agent2, agent3, agent4).",
+  "seed_data_creation": "Tests create their own TEST_-prefixed fresh QA violations per test (via _create_qa_violation helper). No mutation of seeded violations.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend is 100% green at 73 tests. New helper _supervisor_object(tokens, vid, sup_role, text) and TestSupervisorObject class cover all OBJECT lifecycle paths. Key state-machine summary: QA-source violation -> under_review (supervisor_reviewed=False, supervisor_decision=None). Supervisor can either approve via /supervisor-review (-> status=open, supervisor_decision='approved', unlocks ack/appeal within 48h) OR object via /supervisor-object (-> status=dismissed, supervisor_decision='objected', ack/appeal permanently blocked with 'Violation dismissed by supervisor'). Supervisor-source violations are auto-approved at creation (supervisor_reviewed=True, status=open) - cannot be self-objected. NOTE: applied a small ordering fix in server.py:supervisor_object so the source-check fires before the already-reviewed check.",
+  "rca of the issue": "RCA: TestSupervisorObject::test_supervisor_cannot_object_to_own_violation failed initially because supervisor_object validated `if v.get('supervisor_reviewed')` BEFORE `if v.get('source') == 'supervisor'`. Supervisor-source violations are persisted with supervisor_reviewed=True at creation time (server.py:create_violation), so the auto-set flag caused 'Already reviewed' to fire first - obscuring the more user-meaningful 'Cannot object to your own violation' message that the spec demands. Reproduction: supervisor1 POSTs /api/violations against agent1 (gets source='supervisor', supervisor_reviewed=true), then supervisor1 POSTs /api/violations/{id}/supervisor-object -> 400 'Already reviewed' (BUG) vs spec-required 400 'Cannot object to your own violation'. Mitigation: swapped check order in supervisor_object (server.py line ~633). All 73 tests green post-fix."
+}

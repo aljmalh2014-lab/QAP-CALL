@@ -571,8 +571,10 @@ async def acknowledge_violation(vid: str, user: dict = Depends(require_roles("ag
     v = await db.violations.find_one({"id": vid})
     if not v or v["agent_id"] != user["id"]:
         raise HTTPException(status_code=404, detail="Not found")
+    if v.get("status") == "dismissed":
+        raise HTTPException(status_code=400, detail="Violation dismissed by supervisor")
     if not v.get("supervisor_reviewed"):
-        raise HTTPException(status_code=400, detail="Awaiting supervisor review")
+        raise HTTPException(status_code=400, detail="Awaiting supervisor approval")
     await db.violations.update_one({"id": vid}, {"$set": {"status": "acknowledged", "acknowledged_at": datetime.now(timezone.utc).isoformat()}})
     await log_audit(user["id"], user["name"], "acknowledge_violation", "violation", vid)
     await push_notification(v["source_user_id"], "violation", "Violation Acknowledged",
@@ -606,16 +608,57 @@ async def supervisor_review(vid: str, payload: CommentIn, user: dict = Depends(r
     await db.violations.update_one({"id": vid}, {"$set": {
         "supervisor_reviewed": True,
         "supervisor_review_at": now.isoformat(),
+        "supervisor_decision": "approved",
         "status": "open",
     }})
-    await log_audit(user["id"], user["name"], "supervisor_review", "violation", vid)
+    await log_audit(user["id"], user["name"], "supervisor_approve", "violation", vid)
     # Notify agent + QA
-    await push_notification(v["agent_id"], "violation", "Violation Reviewed",
-                            f"Supervisor {user['name']} reviewed your violation. You can now appeal within 48h.",
+    await push_notification(v["agent_id"], "violation", "Violation Approved",
+                            f"Supervisor {user['name']} approved the violation. You can now appeal within 48h.",
                             f"/violations/{vid}")
     if v["source_user_id"] != user["id"]:
-        await push_notification(v["source_user_id"], "violation", "Supervisor Reviewed",
-                                f"Supervisor {user['name']} reviewed the violation.", f"/violations/{vid}")
+        await push_notification(v["source_user_id"], "violation", "Supervisor Approved",
+                                f"Supervisor {user['name']} approved the violation.", f"/violations/{vid}")
+    return {"ok": True, "comment": {k: cv for k, cv in comment_doc.items() if k != "_id"}}
+
+@api_router.post("/violations/{vid}/supervisor-object")
+async def supervisor_object(vid: str, payload: CommentIn, user: dict = Depends(require_roles("supervisor"))):
+    """Supervisor objects to the QA violation - dismisses it entirely."""
+    v = await db.violations.find_one({"id": vid})
+    if not v:
+        raise HTTPException(status_code=404, detail="Not found")
+    ag = await db.users.find_one({"id": v["agent_id"]})
+    if not ag or ag.get("supervisor_id") != user["id"]:
+        raise HTTPException(status_code=403, detail="Agent not in your team")
+    if v.get("source") == "supervisor":
+        raise HTTPException(status_code=400, detail="Cannot object to your own violation")
+    if v.get("supervisor_reviewed"):
+        raise HTTPException(status_code=400, detail="Already reviewed")
+    if not payload.text or not payload.text.strip():
+        raise HTTPException(status_code=400, detail="Objection reason is required")
+    now = datetime.now(timezone.utc)
+    comment_doc = {
+        "id": str(uuid.uuid4()), "violation_id": vid,
+        "user_id": user["id"], "user_name": user["name"], "user_role": "supervisor",
+        "text": payload.text, "is_coaching": False,
+        "is_objection": True,
+        "created_at": now.isoformat(),
+    }
+    await db.comments.insert_one(comment_doc)
+    await db.violations.update_one({"id": vid}, {"$set": {
+        "supervisor_reviewed": True,
+        "supervisor_review_at": now.isoformat(),
+        "supervisor_decision": "objected",
+        "status": "dismissed",
+    }})
+    await log_audit(user["id"], user["name"], "supervisor_object", "violation", vid)
+    await push_notification(v["agent_id"], "violation", "Violation Dismissed",
+                            f"Supervisor {user['name']} objected to the violation. It has been dismissed.",
+                            f"/violations/{vid}")
+    if v["source_user_id"] != user["id"]:
+        await push_notification(v["source_user_id"], "violation", "Supervisor Objected",
+                                f"Supervisor {user['name']} objected and dismissed the violation. Reason: {payload.text[:80]}",
+                                f"/violations/{vid}")
     return {"ok": True, "comment": {k: cv for k, cv in comment_doc.items() if k != "_id"}}
 
 # Comments on violation
@@ -665,9 +708,11 @@ async def file_appeal(vid: str, payload: AppealIn, user: dict = Depends(require_
         ag = await db.users.find_one({"id": v["agent_id"]})
         if not ag or ag.get("supervisor_id") != user["id"]:
             raise HTTPException(status_code=403, detail="Agent not in your team")
-    # Block until supervisor has reviewed (for QA-source violations)
+    # Block until supervisor has approved (for QA-source violations)
+    if v.get("status") == "dismissed":
+        raise HTTPException(status_code=400, detail="Violation dismissed by supervisor")
     if not v.get("supervisor_reviewed"):
-        raise HTTPException(status_code=400, detail="Appeal locked: awaiting supervisor review")
+        raise HTTPException(status_code=400, detail="Appeal locked: awaiting supervisor approval")
     deadline = datetime.fromisoformat(v["appeal_deadline"])
     if datetime.now(timezone.utc) > deadline:
         raise HTTPException(status_code=400, detail="Appeal window closed (48h elapsed)")
@@ -986,6 +1031,7 @@ async def seed():
         "status": "under_review",
         "supervisor_reviewed": False,
         "supervisor_review_at": None,
+        "supervisor_decision": None,
         "appeal_deadline": (now + timedelta(hours=48)).isoformat(),
         "created_at": now.isoformat(),
         "is_seed": True,
@@ -1000,10 +1046,11 @@ async def seed():
             "call_status": status, "call_date": "2026-01-15", "description": desc, "severity": sev,
             "recording_path": "", "recording_filename": "seed-no-recording.mp3",
             "recording_content_type": "audio/mpeg",
-            # For demo: QA-source seed violations are already reviewed by supervisor with a comment below
+            # For demo: QA-source seed violations are already reviewed and APPROVED by supervisor with a comment below
             "status": "open",
             "supervisor_reviewed": True,
             "supervisor_review_at": now.isoformat(),
+            "supervisor_decision": "approved",
             "appeal_deadline": (now + timedelta(hours=48)).isoformat(),
             "created_at": now.isoformat(),
             "is_seed": True,
