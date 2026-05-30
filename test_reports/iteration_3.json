@@ -1,0 +1,48 @@
+{
+  "summary": "Iteration 3 backend testing complete - 60/60 pytest tests passed (45 prior regression + 15 new lifecycle tests). Verified all 8 new-lifecycle requirements: QA violation -> under_review/supervisor_reviewed=false; supervisor violation -> open/supervisor_reviewed=true; appeal/acknowledge locked with 400 until supervisor-review; supervisor-review endpoint (team-only, non-empty coaching, no double-review, creates is_review+is_coaching comment, transitions to open); agent GET /api/evaluations 403; supervisor on-behalf appeals (on_behalf=true, filed_by_role='supervisor', team enforcement); supervisor appeals listing returns ALL team appeals (filed by self + agent + escalated); agent /stats no longer exposes avg_score/evaluations_count, exposes status counters.",
+  "backend_issues": {"critical": [], "minor": []},
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_qa_portal.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "delta_verification": {
+    "qa_violation_creates_under_review": "POST /api/violations (qa) returns status='under_review', supervisor_reviewed=false, supervisor_review_at=null. Verified (TestViolationCreate + created_violation fixture).",
+    "supervisor_violation_skips_under_review": "POST /api/violations (supervisor) returns status='open', supervisor_reviewed=true, supervisor_review_at set. Non-team agent -> 403. Verified (TestSupervisorViolationCreation).",
+    "appeal_locked_under_review": "POST /api/violations/{id}/appeals on under_review -> 400 'Appeal locked: awaiting supervisor review'. Verified.",
+    "acknowledge_locked_under_review": "POST /api/violations/{id}/acknowledge on under_review -> 400 'Awaiting supervisor review'. Verified.",
+    "supervisor_review_endpoint": "POST /api/violations/{id}/supervisor-review by team supervisor with coaching text -> 200, ok=true, comment.is_review=true, comment.is_coaching=true, comment.user_role='supervisor'. DB: supervisor_reviewed=true, status='open', supervisor_review_at set. Verified.",
+    "supervisor_review_non_team_403": "supervisor2 reviewing agent1's violation -> 403 'Agent not in your team'. Verified.",
+    "supervisor_review_empty_text_400": "Whitespace-only text -> 400 'Coaching comment is required'. Verified.",
+    "supervisor_review_twice_400": "Second call -> 400 'Already reviewed'. Verified.",
+    "supervisor_review_role_check": "agent/qa/manager/it all return 403. Verified.",
+    "agent_appeal_after_review": "POST appeals after supervisor-review -> 200, on_behalf=false, filed_by_role='agent'. Second appeal -> 400. Verified.",
+    "supervisor_on_behalf_appeal": "Supervisor POST appeals on team agent's reviewed violation -> 200, on_behalf=true, filed_by_role='supervisor'. Verified.",
+    "supervisor_appeal_non_team_403": "supervisor1 appealing agent3's (sup2 team) violation -> 403 'Agent not in your team'. Verified.",
+    "agent_get_evaluations_403": "Agent GET /api/evaluations -> 403 'Evaluations are for internal use only'. IT -> 403. QA/Supervisor/Management -> 200. Verified (TestEvaluationsAgentForbidden).",
+    "agent_stats_new_schema": "GET /api/stats (agent) includes violations_count/under_review/open_violations/acknowledged/appealed/resolved/qa_violations/supervisor_violations. avg_score and evaluations_count are NOT present. Verified.",
+    "supervisor_appeals_listing_all_team": "GET /api/appeals (supervisor) returns ALL appeals where agent_id in team (not just escalated=true). All appeals returned belong to sup1's team (agent1 or agent2). Verified."
+  },
+  "regression_verified": "All 45 prior tests (auth, RBAC violations, weighted evaluations, monthly reports + agent notifications, all-comments management endpoint, delete/freeze/reset user, management dual ranking, audit logs, KB RBAC, notifications) still pass.",
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py is now 1083 lines - well past the 700-line guideline. Splitting into routers (auth, users, violations, appeals, comments, evaluations, reports, stats, kb, notifications) is overdue for maintainability.",
+    "Supervisor /stats 'team_appeals' still filters by escalated=true (line 837) even though list_appeals now returns ALL team appeals. The stats metric is inconsistent with the listing - consider also renaming to 'team_appeals_escalated' or removing the escalated filter for consistency.",
+    "issue_monthly_report counts ALL violations per agent (db.violations.count_documents({agent_id})) not filtered by report month - if PRD intends month-scoped counts, add created_at range filter.",
+    "supervisor_review unlocks the 48h appeal window using the original v['appeal_deadline'] (set at creation). If a supervisor reviews late, the agent's appeal window may already be near-expired or expired. Consider resetting appeal_deadline at supervisor_review time so agent gets a fresh 48h.",
+    "list_appeals for supervisor selects by agent_id in team but doesn't include cases where appeal was 'escalated' to this supervisor from another team. If escalation can cross teams, current logic may exclude legitimate cross-team escalations.",
+    "CORS still allow_origins=['*'] with allow_credentials=False - httpOnly cookies won't be sent cross-origin; Bearer flow works.",
+    "No brute-force lockout on /auth/login (5-fail playbook requirement) - flagged.",
+    "GET /api/comments (management) limit(500) without pagination - add pagination before scale."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_qa_portal.py (added 15 new lifecycle tests; updated created_violation fixture to expect under_review; updated acknowledge/appeal/stats tests for new lifecycle; added helpers _create_qa_violation and _supervisor_review)"
+  ],
+  "success_rate": {"backend": "100% (60/60)", "frontend": "not tested (per request)"},
+  "test_credentials": "/app/memory/test_credentials.md used as-is. All 9 seeded credentials validated.",
+  "seed_data_creation": "Tests create their own TEST_-prefixed violations/users/comments per test. No mutation of seeded violations beyond agent2's pre-reviewed seed.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend 100% green at 60 tests. New lifecycle helpers _create_qa_violation(tokens, role) and _supervisor_review(tokens, vid, sup_role) make adding more lifecycle tests trivial. Key fixtures: created_violation (under_review state) and reviewed_violation (post-supervisor-review state, status='open'). The reviewed_violation fixture's appeal is filed in TestAcknowledgeAndAppeal::test_agent_files_appeal_then_second_rejected and decided in TestAppealDecision::test_qa_decides_appeal (rejected). Code reviewer note: server.py crossed 1000 lines - main agent should refactor into routers.",
+  "rca of the issue": "No issues encountered this iteration. All new lifecycle endpoints and rules behave per spec."
+}

@@ -398,10 +398,13 @@ async def create_evaluation(payload: EvaluationIn, user: dict = Depends(require_
 
 @api_router.get("/evaluations")
 async def list_evaluations(user: dict = Depends(get_current_user)):
-    q = {}
+    # Agent has no access to evaluations per new workflow (internal use only)
     if user["role"] == "agent":
-        q = {"agent_id": user["id"]}
-    elif user["role"] == "supervisor":
+        raise HTTPException(status_code=403, detail="Evaluations are for internal use only")
+    if user["role"] == "it":
+        raise HTTPException(status_code=403, detail="Forbidden")
+    q = {}
+    if user["role"] == "supervisor":
         team = await db.users.find({"supervisor_id": user["id"]}).to_list(1000)
         q = {"agent_id": {"$in": [t["id"] for t in team]}}
     rows = await db.evaluations.find(q, {"_id": 0}).sort("created_at", -1).to_list(1000)
@@ -489,7 +492,10 @@ async def create_violation(
         "recording_path": path,
         "recording_filename": recording.filename,
         "recording_content_type": content_type,
-        "status": "open",  # open / acknowledged / appealed / resolved
+        # Lifecycle: under_review (QA awaits sup review) -> open (after sup comment) -> acknowledged | appealed -> resolved | rejected | escalated
+        "status": "open" if source == "supervisor" else "under_review",
+        "supervisor_reviewed": source == "supervisor",
+        "supervisor_review_at": now.isoformat() if source == "supervisor" else None,
         "appeal_deadline": (now + timedelta(hours=48)).isoformat(),
         "created_at": now.isoformat(),
     }
@@ -505,16 +511,27 @@ async def create_violation(
         "created_at": now.isoformat(),
     })
     await log_audit(user["id"], user["name"], "create_violation", "violation", doc["id"], {"source": source})
-    await push_notification(
-        agent_id, "violation",
-        "New Violation" if source == "qa" else "Supervisor Violation",
-        f"{user['name']} logged a violation. You have 48h to appeal.",
-        f"/violations/{doc['id']}",
-    )
-    # Notify supervisor too
-    if agent.get("supervisor_id") and source == "qa":
-        await push_notification(agent["supervisor_id"], "violation", "Team Violation",
-                                f"Agent {agent['name']} has a new violation from QA.", f"/violations/{doc['id']}")
+    if source == "supervisor":
+        # Direct supervisor violation - agent can immediately appeal
+        await push_notification(
+            agent_id, "violation", "Supervisor Violation",
+            f"{user['name']} logged a violation. You have 48h to appeal.",
+            f"/violations/{doc['id']}",
+        )
+    else:
+        # QA violation - notify supervisor first; agent sees status=under_review
+        if agent.get("supervisor_id"):
+            await push_notification(
+                agent["supervisor_id"], "violation", "Pending Supervisor Review",
+                f"New QA violation for {agent['name']} requires your review and coaching comment.",
+                f"/violations/{doc['id']}",
+            )
+        # Also notify agent that a violation was logged (still under review)
+        await push_notification(
+            agent_id, "violation", "Violation Under Review",
+            "QA logged a violation. Awaiting supervisor review.",
+            f"/violations/{doc['id']}",
+        )
     return {k: v for k, v in doc.items() if k != "_id"}
 
 @api_router.get("/violations")
@@ -554,11 +571,52 @@ async def acknowledge_violation(vid: str, user: dict = Depends(require_roles("ag
     v = await db.violations.find_one({"id": vid})
     if not v or v["agent_id"] != user["id"]:
         raise HTTPException(status_code=404, detail="Not found")
+    if not v.get("supervisor_reviewed"):
+        raise HTTPException(status_code=400, detail="Awaiting supervisor review")
     await db.violations.update_one({"id": vid}, {"$set": {"status": "acknowledged", "acknowledged_at": datetime.now(timezone.utc).isoformat()}})
     await log_audit(user["id"], user["name"], "acknowledge_violation", "violation", vid)
     await push_notification(v["source_user_id"], "violation", "Violation Acknowledged",
                             f"Agent {user['name']} acknowledged a violation.", f"/violations/{vid}")
     return {"ok": True}
+
+@api_router.post("/violations/{vid}/supervisor-review")
+async def supervisor_review(vid: str, payload: CommentIn, user: dict = Depends(require_roles("supervisor"))):
+    """Supervisor reviews a QA violation and adds a mandatory coaching comment.
+    This unlocks the appeal/acknowledge actions for the agent."""
+    v = await db.violations.find_one({"id": vid})
+    if not v:
+        raise HTTPException(status_code=404, detail="Not found")
+    ag = await db.users.find_one({"id": v["agent_id"]})
+    if not ag or ag.get("supervisor_id") != user["id"]:
+        raise HTTPException(status_code=403, detail="Agent not in your team")
+    if v.get("supervisor_reviewed"):
+        raise HTTPException(status_code=400, detail="Already reviewed")
+    if not payload.text or not payload.text.strip():
+        raise HTTPException(status_code=400, detail="Coaching comment is required")
+    now = datetime.now(timezone.utc)
+    # Add the coaching comment
+    comment_doc = {
+        "id": str(uuid.uuid4()), "violation_id": vid,
+        "user_id": user["id"], "user_name": user["name"], "user_role": "supervisor",
+        "text": payload.text, "is_coaching": True,
+        "is_review": True,
+        "created_at": now.isoformat(),
+    }
+    await db.comments.insert_one(comment_doc)
+    await db.violations.update_one({"id": vid}, {"$set": {
+        "supervisor_reviewed": True,
+        "supervisor_review_at": now.isoformat(),
+        "status": "open",
+    }})
+    await log_audit(user["id"], user["name"], "supervisor_review", "violation", vid)
+    # Notify agent + QA
+    await push_notification(v["agent_id"], "violation", "Violation Reviewed",
+                            f"Supervisor {user['name']} reviewed your violation. You can now appeal within 48h.",
+                            f"/violations/{vid}")
+    if v["source_user_id"] != user["id"]:
+        await push_notification(v["source_user_id"], "violation", "Supervisor Reviewed",
+                                f"Supervisor {user['name']} reviewed the violation.", f"/violations/{vid}")
+    return {"ok": True, "comment": {k: cv for k, cv in comment_doc.items() if k != "_id"}}
 
 # Comments on violation
 @api_router.post("/violations/{vid}/comments")
@@ -596,10 +654,20 @@ async def add_comment(vid: str, payload: CommentIn, user: dict = Depends(get_cur
 
 # Appeals
 @api_router.post("/violations/{vid}/appeals")
-async def file_appeal(vid: str, payload: AppealIn, user: dict = Depends(require_roles("agent"))):
+async def file_appeal(vid: str, payload: AppealIn, user: dict = Depends(require_roles("agent", "supervisor"))):
     v = await db.violations.find_one({"id": vid})
-    if not v or v["agent_id"] != user["id"]:
+    if not v:
         raise HTTPException(status_code=404, detail="Not found")
+    # Permission: agent can only appeal their own; supervisor can appeal on behalf of team member
+    if user["role"] == "agent" and v["agent_id"] != user["id"]:
+        raise HTTPException(status_code=404, detail="Not found")
+    if user["role"] == "supervisor":
+        ag = await db.users.find_one({"id": v["agent_id"]})
+        if not ag or ag.get("supervisor_id") != user["id"]:
+            raise HTTPException(status_code=403, detail="Agent not in your team")
+    # Block until supervisor has reviewed (for QA-source violations)
+    if not v.get("supervisor_reviewed"):
+        raise HTTPException(status_code=400, detail="Appeal locked: awaiting supervisor review")
     deadline = datetime.fromisoformat(v["appeal_deadline"])
     if datetime.now(timezone.utc) > deadline:
         raise HTTPException(status_code=400, detail="Appeal window closed (48h elapsed)")
@@ -609,8 +677,12 @@ async def file_appeal(vid: str, payload: AppealIn, user: dict = Depends(require_
     doc = {
         "id": str(uuid.uuid4()),
         "violation_id": vid,
-        "agent_id": user["id"],
+        "agent_id": v["agent_id"],
         "reason": payload.reason,
+        "filed_by_id": user["id"],
+        "filed_by_name": user["name"],
+        "filed_by_role": user["role"],
+        "on_behalf": user["role"] == "supervisor",
         "status": "pending",
         "qa_decision": None,
         "qa_response": None,
@@ -621,7 +693,7 @@ async def file_appeal(vid: str, payload: AppealIn, user: dict = Depends(require_
     }
     await db.appeals.insert_one(doc)
     await db.violations.update_one({"id": vid}, {"$set": {"status": "appealed"}})
-    await log_audit(user["id"], user["name"], "file_appeal", "appeal", doc["id"])
+    await log_audit(user["id"], user["name"], "file_appeal", "appeal", doc["id"], {"on_behalf": doc["on_behalf"]})
     # Notify QA
     if v["source"] == "qa":
         await push_notification(v["source_user_id"], "appeal", "New Appeal", f"Agent {user['name']} filed an appeal. 48h to decide.", f"/appeals/{doc['id']}")
@@ -637,10 +709,10 @@ async def list_appeals(user: dict = Depends(get_current_user)):
     if user["role"] == "qa":
         rows = await db.appeals.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
     elif user["role"] == "supervisor":
-        # escalated to supervisor when QA late
+        # Supervisor sees: appeals from their team (filed by themselves or by their agents), plus escalated to them
         team = await db.users.find({"supervisor_id": user["id"]}).to_list(1000)
         ids = [t["id"] for t in team]
-        rows = await db.appeals.find({"agent_id": {"$in": ids}, "escalated": True}, {"_id": 0}).sort("created_at", -1).to_list(500)
+        rows = await db.appeals.find({"agent_id": {"$in": ids}}, {"_id": 0}).sort("created_at", -1).to_list(500)
     elif user["role"] == "agent":
         rows = await db.appeals.find({"agent_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(500)
     elif user["role"] == "management":
@@ -738,14 +810,14 @@ async def get_audit(user: dict = Depends(require_roles("it", "management"))):
 async def stats(user: dict = Depends(get_current_user)):
     out: Dict[str, Any] = {}
     if user["role"] == "agent":
-        evs = await db.evaluations.find({"agent_id": user["id"]}).to_list(500)
         vios = await db.violations.find({"agent_id": user["id"]}).to_list(500)
-        avg = round(sum(e["total"] for e in evs) / len(evs), 2) if evs else 0
         out = {
-            "avg_score": avg,
-            "evaluations_count": len(evs),
             "violations_count": len(vios),
+            "under_review": sum(1 for v in vios if v["status"] == "under_review"),
             "open_violations": sum(1 for v in vios if v["status"] in ("open", "appealed")),
+            "acknowledged": sum(1 for v in vios if v["status"] == "acknowledged"),
+            "appealed": sum(1 for v in vios if v["status"] == "appealed"),
+            "resolved": sum(1 for v in vios if v["status"] == "resolved"),
             "qa_violations": sum(1 for v in vios if v["source"] == "qa"),
             "supervisor_violations": sum(1 for v in vios if v["source"] == "supervisor"),
         }
@@ -900,8 +972,25 @@ async def seed():
         (agent1, sup1, "supervisor", "needs_improvement", "تحسين نبرة الصوت أثناء التعامل مع شكوى العميل.", "medium"),
         (agent4, sup2, "supervisor", "successful", "ملاحظة توجيهية: استخدام عبارة الإغلاق بشكل أفضل.", "low"),
     ]
+    # Add one pending-review sample to demo the workflow lock
+    pending_id = str(uuid.uuid4())
+    await db.violations.insert_one({
+        "id": pending_id,
+        "agent_id": agent2["id"], "agent_name": agent2["name"],
+        "source": "qa", "source_user_id": qa1["id"], "source_user_name": qa1["name"],
+        "call_status": "failed", "call_date": "2026-01-20",
+        "description": "تأخر في فتح أمر الخدمة بعد انتهاء المكالمة.", "severity": "medium",
+        "recording_path": "", "recording_filename": "seed-no-recording.mp3", "recording_content_type": "audio/mpeg",
+        "status": "under_review",
+        "supervisor_reviewed": False,
+        "supervisor_review_at": None,
+        "appeal_deadline": (now + timedelta(hours=48)).isoformat(),
+        "created_at": now.isoformat(),
+        "is_seed": True,
+    })
     for ag, src_user, src, status, desc, sev in samples:
         vid = str(uuid.uuid4())
+        is_supervised = src == "supervisor"
         await db.violations.insert_one({
             "id": vid,
             "agent_id": ag["id"], "agent_name": ag["name"],
@@ -909,11 +998,27 @@ async def seed():
             "call_status": status, "call_date": "2026-01-15", "description": desc, "severity": sev,
             "recording_path": "", "recording_filename": "seed-no-recording.mp3",
             "recording_content_type": "audio/mpeg",
+            # For demo: QA-source seed violations are already reviewed by supervisor with a comment below
             "status": "open",
+            "supervisor_reviewed": True,
+            "supervisor_review_at": now.isoformat(),
             "appeal_deadline": (now + timedelta(hours=48)).isoformat(),
             "created_at": now.isoformat(),
             "is_seed": True,
         })
+        if not is_supervised:
+            # Add the seeded supervisor coaching comment
+            sup_id = ag.get("supervisor_id")
+            if sup_id:
+                sup_user = await db.users.find_one({"id": sup_id})
+                if sup_user:
+                    await db.comments.insert_one({
+                        "id": str(uuid.uuid4()), "violation_id": vid,
+                        "user_id": sup_id, "user_name": sup_user["name"], "user_role": "supervisor",
+                        "text": "تمت المراجعة. يرجى الاطلاع على بنك المعرفة للتطوير.",
+                        "is_coaching": True, "is_review": True,
+                        "created_at": now.isoformat(),
+                    })
 
     # Knowledge base
     kb_items = [

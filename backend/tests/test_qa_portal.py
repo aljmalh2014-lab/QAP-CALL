@@ -147,6 +147,23 @@ class TestEvaluationsWeighted:
                 assert "score" in c and "weight" in c and "notes" in c
 
 
+# ---------------- Evaluations: agent has NO access (new lifecycle) ----------------
+class TestEvaluationsAgentForbidden:
+    def test_agent_get_evaluations_forbidden(self, tokens):
+        r = requests.get(f"{API}/evaluations", headers=h(tokens["agent"]["token"]), timeout=30)
+        assert r.status_code == 403
+        assert "internal" in r.json().get("detail", "").lower()
+
+    def test_it_get_evaluations_forbidden(self, tokens):
+        r = requests.get(f"{API}/evaluations", headers=h(tokens["it"]["token"]), timeout=30)
+        assert r.status_code == 403
+
+    def test_qa_supervisor_management_get_evaluations(self, tokens):
+        for role in ("qa", "supervisor", "manager"):
+            r = requests.get(f"{API}/evaluations", headers=h(tokens[role]["token"]), timeout=30)
+            assert r.status_code == 200, f"{role} should access evaluations, got {r.status_code}"
+
+
 # ---------------- Monthly reports ----------------
 class TestMonthlyReports:
     def test_qa_issues_monthly_report_and_notifies_agents(self, tokens):
@@ -244,32 +261,55 @@ class TestManagementRankings:
 
 
 # ---------------- Violations: create / acknowledge / appeal ----------------
-@pytest.fixture(scope="session")
-def created_violation(tokens):
-    """QA creates a violation for agent1 with a real recording file."""
-    agent_id = tokens["agent"]["user"]["id"]
+def _create_qa_violation(tokens, agent_token_role="agent", description="TEST_violation - tone issue"):
+    """Helper: QA creates a violation (under_review)."""
+    agent_id = tokens[agent_token_role]["user"]["id"]
     files = {"recording": ("test_call.mp3", io.BytesIO(b"FAKE_AUDIO_BYTES_TEST_" * 50), "audio/mpeg")}
-    data = {
-        "agent_id": agent_id,
-        "call_status": "failed",
-        "call_date": "2026-01-20",
-        "description": "TEST_violation - tone issue",
-        "severity": "medium",
-    }
+    data = {"agent_id": agent_id, "call_status": "failed", "call_date": "2026-01-20",
+            "description": description, "severity": "medium"}
     r = requests.post(f"{API}/violations", headers=h(tokens["qa"]["token"]), data=data, files=files, timeout=60)
     assert r.status_code == 200, f"create violation failed: {r.status_code} {r.text}"
-    v = r.json()
+    return r.json()
+
+
+def _supervisor_review(tokens, vid, sup_role="supervisor", text="TEST_coaching review"):
+    r = requests.post(f"{API}/violations/{vid}/supervisor-review",
+                      headers=h(tokens[sup_role]["token"]),
+                      json={"text": text}, timeout=30)
+    return r
+
+
+@pytest.fixture(scope="session")
+def created_violation(tokens):
+    """QA creates a violation for agent1 → status=under_review (NEW lifecycle)."""
+    v = _create_qa_violation(tokens, "agent")
     assert v["recording_path"]
     assert v["source"] == "qa"
-    assert v["status"] == "open"
-    assert v["agent_id"] == agent_id
+    assert v["status"] == "under_review"
+    assert v["supervisor_reviewed"] is False
+    assert v["supervisor_review_at"] is None
     return v
+
+
+@pytest.fixture(scope="session")
+def reviewed_violation(tokens, created_violation):
+    """Same violation but supervisor-reviewed → status=open, supervisor_reviewed=True."""
+    rr = _supervisor_review(tokens, created_violation["id"])
+    assert rr.status_code == 200, rr.text
+    g = requests.get(f"{API}/violations/{created_violation['id']}",
+                     headers=h(tokens["qa"]["token"]), timeout=30).json()
+    assert g["status"] == "open"
+    assert g["supervisor_reviewed"] is True
+    return g
 
 
 class TestViolationCreate:
     def test_qa_can_create_violation_with_recording(self, created_violation):
         assert created_violation["id"]
         assert created_violation["recording_filename"] == "test_call.mp3"
+        # NEW: QA-source violations begin at under_review with supervisor_reviewed=False
+        assert created_violation["status"] == "under_review"
+        assert created_violation["supervisor_reviewed"] is False
 
     def test_violation_persists_via_get(self, tokens, created_violation):
         r = requests.get(f"{API}/violations/{created_violation['id']}", headers=h(tokens["qa"]["token"]), timeout=30)
@@ -293,27 +333,39 @@ class TestViolationCreate:
 
 
 class TestAcknowledgeAndAppeal:
-    def test_agent_acknowledges_violation(self, tokens, created_violation):
-        # Use a fresh violation so appeal flow stays clean later
-        agent_id = tokens["agent"]["user"]["id"]
-        files = {"recording": ("ack.mp3", io.BytesIO(b"AUDIO" * 30), "audio/mpeg")}
-        data = {"agent_id": agent_id, "call_status": "needs_improvement",
-                "call_date": "2026-01-19", "description": "TEST_ack flow", "severity": "low"}
-        c = requests.post(f"{API}/violations", headers=h(tokens["qa"]["token"]), data=data, files=files, timeout=60)
-        assert c.status_code == 200
-        vid = c.json()["id"]
-        r = requests.post(f"{API}/violations/{vid}/acknowledge", headers=h(tokens["agent"]["token"]), timeout=30)
+    def test_appeal_locked_when_under_review(self, tokens):
+        """NEW: Agent cannot appeal until supervisor reviews QA-source violation."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_appeal_locked")
+        r = requests.post(f"{API}/violations/{v['id']}/appeals", headers=h(tokens["agent"]["token"]),
+                          json={"reason": "trying early"}, timeout=30)
+        assert r.status_code == 400
+        assert "supervisor" in r.json().get("detail", "").lower()
+
+    def test_acknowledge_locked_when_under_review(self, tokens):
+        """NEW: Agent cannot acknowledge until supervisor reviews."""
+        v = _create_qa_violation(tokens, "agent", description="TEST_ack_locked")
+        r = requests.post(f"{API}/violations/{v['id']}/acknowledge", headers=h(tokens["agent"]["token"]), timeout=30)
+        assert r.status_code == 400
+        assert "supervisor" in r.json().get("detail", "").lower()
+
+    def test_agent_acknowledges_after_supervisor_review(self, tokens):
+        v = _create_qa_violation(tokens, "agent", description="TEST_ack flow")
+        rr = _supervisor_review(tokens, v["id"], text="coach: be polite")
+        assert rr.status_code == 200, rr.text
+        r = requests.post(f"{API}/violations/{v['id']}/acknowledge", headers=h(tokens["agent"]["token"]), timeout=30)
         assert r.status_code == 200
-        # verify status persisted
-        g = requests.get(f"{API}/violations/{vid}", headers=h(tokens["agent"]["token"]), timeout=30)
+        g = requests.get(f"{API}/violations/{v['id']}", headers=h(tokens["agent"]["token"]), timeout=30)
         assert g.json()["status"] == "acknowledged"
 
-    def test_agent_files_appeal_then_second_rejected(self, tokens, created_violation):
-        vid = created_violation["id"]
+    def test_agent_files_appeal_then_second_rejected(self, tokens, reviewed_violation):
+        vid = reviewed_violation["id"]
         r = requests.post(f"{API}/violations/{vid}/appeals", headers=h(tokens["agent"]["token"]),
                           json={"reason": "TEST_unfair tagging"}, timeout=30)
         assert r.status_code == 200, r.text
-        assert r.json()["status"] == "pending"
+        body = r.json()
+        assert body["status"] == "pending"
+        assert body["on_behalf"] is False
+        assert body["filed_by_role"] == "agent"
         # Second appeal must fail
         r2 = requests.post(f"{API}/violations/{vid}/appeals", headers=h(tokens["agent"]["token"]),
                            json={"reason": "again"}, timeout=30)
@@ -321,8 +373,8 @@ class TestAcknowledgeAndAppeal:
 
 
 class TestAppealDecision:
-    def test_qa_decides_appeal(self, tokens, created_violation):
-        # Find appeal for created_violation
+    def test_qa_decides_appeal(self, tokens, created_violation, reviewed_violation):
+        # Find appeal for created_violation (filed in previous test)
         r = requests.get(f"{API}/appeals", headers=h(tokens["qa"]["token"]), timeout=30)
         assert r.status_code == 200
         appeal = next((a for a in r.json() if a["violation_id"] == created_violation["id"]), None)
@@ -355,8 +407,13 @@ class TestStats:
         r = requests.get(f"{API}/stats", headers=h(tokens["agent"]["token"]), timeout=30)
         assert r.status_code == 200
         d = r.json()
-        for k in ("avg_score", "evaluations_count", "violations_count", "qa_violations", "supervisor_violations"):
-            assert k in d
+        # NEW lifecycle: no avg_score/evaluations_count; status counters instead
+        assert "avg_score" not in d
+        assert "evaluations_count" not in d
+        for k in ("violations_count", "under_review", "open_violations",
+                  "acknowledged", "appealed", "resolved",
+                  "qa_violations", "supervisor_violations"):
+            assert k in d, f"missing key {k}"
 
     def test_qa_stats(self, tokens):
         r = requests.get(f"{API}/stats", headers=h(tokens["qa"]["token"]), timeout=30)
@@ -376,6 +433,143 @@ class TestStats:
         r = requests.get(f"{API}/stats", headers=h(tokens["it"]["token"]), timeout=30)
         assert r.status_code == 200
         assert "users_by_role" in r.json()
+
+
+# ---------------- NEW: Supervisor review lifecycle ----------------
+class TestSupervisorReview:
+    def test_supervisor_review_success_creates_review_coaching_comment(self, tokens):
+        v = _create_qa_violation(tokens, "agent", description="TEST_sup_review_ok")
+        vid = v["id"]
+        r = requests.post(f"{API}/violations/{vid}/supervisor-review",
+                          headers=h(tokens["supervisor"]["token"]),
+                          json={"text": "TEST_supervisor coaching"}, timeout=30)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body.get("ok") is True
+        comment = body.get("comment", {})
+        assert comment.get("is_review") is True
+        assert comment.get("is_coaching") is True
+        assert comment.get("user_role") == "supervisor"
+        # Verify violation state in DB
+        g = requests.get(f"{API}/violations/{vid}", headers=h(tokens["qa"]["token"]), timeout=30).json()
+        assert g["supervisor_reviewed"] is True
+        assert g["status"] == "open"
+        assert g.get("supervisor_review_at")
+
+    def test_supervisor_review_non_team_forbidden(self, tokens):
+        # Create violation on agent1 (sup1 team). Have sup2 try to review → 403.
+        v = _create_qa_violation(tokens, "agent", description="TEST_sup2_not_my_team")
+        r = requests.post(f"{API}/violations/{v['id']}/supervisor-review",
+                          headers=h(tokens["sup2"]["token"]),
+                          json={"text": "should be blocked"}, timeout=30)
+        assert r.status_code == 403
+
+    def test_supervisor_review_empty_text_rejected(self, tokens):
+        v = _create_qa_violation(tokens, "agent", description="TEST_empty_text")
+        r = requests.post(f"{API}/violations/{v['id']}/supervisor-review",
+                          headers=h(tokens["supervisor"]["token"]),
+                          json={"text": "   "}, timeout=30)
+        assert r.status_code == 400
+        assert "coaching" in r.json().get("detail", "").lower()
+
+    def test_supervisor_review_twice_rejected(self, tokens):
+        v = _create_qa_violation(tokens, "agent", description="TEST_review_twice")
+        r1 = _supervisor_review(tokens, v["id"], text="first coach")
+        assert r1.status_code == 200, r1.text
+        r2 = _supervisor_review(tokens, v["id"], text="second coach")
+        assert r2.status_code == 400
+        assert "already" in r2.json().get("detail", "").lower()
+
+    def test_non_supervisor_cannot_call_supervisor_review(self, tokens):
+        v = _create_qa_violation(tokens, "agent", description="TEST_role_block_review")
+        for role in ("agent", "qa", "manager", "it"):
+            r = requests.post(f"{API}/violations/{v['id']}/supervisor-review",
+                              headers=h(tokens[role]["token"]),
+                              json={"text": "x"}, timeout=30)
+            assert r.status_code == 403, f"{role} should be 403, got {r.status_code}"
+
+
+# ---------------- NEW: Supervisor-source violations skip under_review ----------------
+class TestSupervisorViolationCreation:
+    def test_supervisor_creates_violation_starts_open_and_reviewed(self, tokens):
+        agent_id = tokens["agent"]["user"]["id"]
+        files = {"recording": ("sup_call.mp3", io.BytesIO(b"SUPAUDIO" * 60), "audio/mpeg")}
+        data = {"agent_id": agent_id, "call_status": "failed", "call_date": "2026-01-18",
+                "description": "TEST_supervisor_source_violation", "severity": "high"}
+        r = requests.post(f"{API}/violations", headers=h(tokens["supervisor"]["token"]),
+                          data=data, files=files, timeout=60)
+        assert r.status_code == 200, r.text
+        v = r.json()
+        assert v["source"] == "supervisor"
+        assert v["status"] == "open"
+        assert v["supervisor_reviewed"] is True
+        assert v.get("supervisor_review_at")
+
+    def test_supervisor_cannot_create_for_non_team_agent(self, tokens):
+        agent3_id = tokens["agent3"]["user"]["id"]  # sup2's team
+        files = {"recording": ("bad.mp3", io.BytesIO(b"x" * 20), "audio/mpeg")}
+        data = {"agent_id": agent3_id, "call_status": "failed", "call_date": "2026-01-18",
+                "description": "TEST_non_team", "severity": "low"}
+        r = requests.post(f"{API}/violations", headers=h(tokens["supervisor"]["token"]),
+                          data=data, files=files, timeout=60)
+        assert r.status_code == 403
+
+
+# ---------------- NEW: Supervisor-on-behalf appeals ----------------
+class TestSupervisorOnBehalfAppeal:
+    def test_supervisor_files_appeal_on_behalf_of_team_agent(self, tokens):
+        # Create QA violation for agent1, supervisor1 reviews, then supervisor1 appeals on behalf
+        v = _create_qa_violation(tokens, "agent", description="TEST_sup_on_behalf")
+        rr = _supervisor_review(tokens, v["id"], text="needs improvement coach")
+        assert rr.status_code == 200, rr.text
+        r = requests.post(f"{API}/violations/{v['id']}/appeals",
+                          headers=h(tokens["supervisor"]["token"]),
+                          json={"reason": "TEST_sup_on_behalf reason"}, timeout=30)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["on_behalf"] is True
+        assert body["filed_by_role"] == "supervisor"
+        assert body["agent_id"] == tokens["agent"]["user"]["id"]
+
+    def test_supervisor_cannot_appeal_for_non_team_agent(self, tokens):
+        # agent3 is sup2's team. supervisor1 creates QA-like? No - QA creates.
+        v = _create_qa_violation(tokens, "agent3", description="TEST_sup1_appeal_blocked")
+        # Have sup2 review (sup2 is agent3's supervisor) so that supervisor_reviewed=True
+        rr = _supervisor_review(tokens, v["id"], sup_role="sup2", text="sup2 coach")
+        assert rr.status_code == 200, rr.text
+        # supervisor1 attempts to appeal agent3's violation
+        r = requests.post(f"{API}/violations/{v['id']}/appeals",
+                          headers=h(tokens["supervisor"]["token"]),
+                          json={"reason": "should be blocked"}, timeout=30)
+        assert r.status_code == 403
+        assert "team" in r.json().get("detail", "").lower()
+
+
+# ---------------- NEW: Supervisor appeals listing includes ALL team appeals ----------------
+class TestSupervisorAppealsListing:
+    def test_supervisor_sees_all_team_appeals_not_only_escalated(self, tokens):
+        """Supervisor1's listing should include appeals filed BY supervisor1 on behalf,
+        appeals filed by agent1/agent2, etc., regardless of escalation flag."""
+        # Ensure there is at least one non-escalated appeal in sup1's team.
+        v = _create_qa_violation(tokens, "agent", description="TEST_sup_appeals_listing")
+        rr = _supervisor_review(tokens, v["id"], text="coach for listing")
+        assert rr.status_code == 200, rr.text
+        a = requests.post(f"{API}/violations/{v['id']}/appeals",
+                          headers=h(tokens["agent"]["token"]),
+                          json={"reason": "TEST_listing_appeal"}, timeout=30)
+        assert a.status_code == 200, a.text
+        appeal_id = a.json()["id"]
+        # Now sup1 lists appeals - must include this non-escalated appeal
+        r = requests.get(f"{API}/appeals", headers=h(tokens["supervisor"]["token"]), timeout=30)
+        assert r.status_code == 200
+        appeals = r.json()
+        ids = [x["id"] for x in appeals]
+        assert appeal_id in ids, "Supervisor listing must include non-escalated team appeals"
+        # Sanity: every appeal returned belongs to sup1's team (agent1 or agent2 only)
+        sup1_team_ids = {tokens["agent"]["user"]["id"], tokens["agent2"]["user"]["id"]}
+        for ap in appeals:
+            assert ap["agent_id"] in sup1_team_ids, (
+                f"Appeal {ap['id']} agent_id {ap['agent_id']} not in sup1 team")
 
 
 # ---------------- Audit logs ----------------

@@ -11,6 +11,10 @@ import ITDashboard from "./pages/ITDashboard";
 import KnowledgeBase from "./pages/KnowledgeBase";
 import AuditLogs from "./pages/AuditLogs";
 import Profile from "./pages/Profile";
+import ViolationsPage from "./pages/ViolationsPage";
+import EvaluationsPage from "./pages/EvaluationsPage";
+import AppealsPage from "./pages/AppealsPage";
+import TeamPage from "./pages/TeamPage";
 import Layout from "./components/Layout";
 
 const dashboards = {
@@ -48,11 +52,12 @@ function AppRoutes() {
       <Route path="/login" element={user ? <Navigate to="/" /> : <Login />} />
       <Route path="/" element={<Protected><RoleDashboard /></Protected>} />
 
-      {/* Section routes - they reuse the dashboard since dashboards include tabs */}
-      <Route path="/violations" element={<Protected><RoleDashboard /></Protected>} />
-      <Route path="/evaluations" element={<Protected><RoleDashboard /></Protected>} />
-      <Route path="/appeals" element={<Protected><RoleDashboard /></Protected>} />
-      <Route path="/team" element={<Protected><RoleDashboard /></Protected>} />
+      <Route path="/violations" element={<Page allow={["agent", "qa", "supervisor", "management"]}><ViolationsPage /></Page>} />
+      <Route path="/evaluations" element={<Page allow={["qa", "supervisor", "management"]}><EvaluationsPage /></Page>} />
+      <Route path="/appeals" element={<Page allow={["agent", "qa", "supervisor", "management"]}><AppealsPage /></Page>} />
+      <Route path="/team" element={<Page allow={["supervisor"]}><TeamPage /></Page>} />
+
+      {/* IT has its own dashboard for user management */}
       <Route path="/users" element={<Protected allow={["it"]}><RoleDashboard /></Protected>} />
 
       <Route path="/knowledge" element={<Page allow={["agent", "qa", "supervisor"]}><KnowledgeBase /></Page>} />

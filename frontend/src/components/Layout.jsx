@@ -13,7 +13,7 @@ const navByRole = {
   agent: [
     { key: "dashboard", icon: LayoutDashboard, path: "/" },
     { key: "violations", icon: AlertTriangle, path: "/violations" },
-    { key: "evaluations", icon: FileText, path: "/evaluations" },
+    { key: "appeals", icon: Gavel, path: "/appeals" },
     { key: "knowledgeBase", icon: BookOpen, path: "/knowledge" },
   ],
   qa: [
