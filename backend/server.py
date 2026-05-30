@@ -834,8 +834,10 @@ async def stats(user: dict = Depends(get_current_user)):
         out = {
             "team_size": len(team),
             "team_violations": await db.violations.count_documents({"agent_id": {"$in": ids}}),
-            "team_appeals": await db.appeals.count_documents({"agent_id": {"$in": ids}, "escalated": True}),
+            "team_appeals": await db.appeals.count_documents({"agent_id": {"$in": ids}}),
+            "team_appeals_escalated": await db.appeals.count_documents({"agent_id": {"$in": ids}, "escalated": True}),
             "supervisor_violations": await db.violations.count_documents({"source": "supervisor", "source_user_id": user["id"]}),
+            "awaiting_review": await db.violations.count_documents({"agent_id": {"$in": ids}, "status": "under_review"}),
         }
     elif user["role"] == "management":
         agents = await db.users.find({"role": "agent"}).to_list(1000)
