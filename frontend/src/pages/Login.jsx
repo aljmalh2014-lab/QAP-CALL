@@ -59,7 +59,7 @@ export default function Login() {
               ))}
             </div>
           </div>
-          <div className="text-[11px] uppercase tracking-[0.2em] text-zinc-500">© QA Portal • Internal Use</div>
+          <div className="text-[11px] uppercase tracking-[0.2em] text-zinc-500">© QAP • Internal Use</div>
         </div>
       </div>
 

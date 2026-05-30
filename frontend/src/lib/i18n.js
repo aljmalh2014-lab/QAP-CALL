@@ -1,7 +1,7 @@
 export const translations = {
   ar: {
-    appName: "QAS",
-    appTagline: "نظام تقييمات ومخالفات الموظفين",
+    appName: "QAP",
+    appTagline: "Quality Assurance Portal",
     login: "تسجيل الدخول",
     logout: "خروج",
     email: "البريد الإلكتروني",
@@ -167,8 +167,8 @@ export const translations = {
     approvalLocked: "لا يمكن القبول قبل موافقة المشرف",
   },
   en: {
-    appName: "QAS",
-    appTagline: "Employee evaluations & violations system",
+    appName: "QAP",
+    appTagline: "Quality Assurance Portal",
     login: "Login",
     logout: "Logout",
     email: "Email",
