@@ -1,0 +1,39 @@
+{
+  "summary": "Comprehensive backend testing of QA Portal completed. 32/32 pytest tests passed after one minor MongoDB ObjectId serialization fix in POST /api/users. All five role-based auth flows, violation CRUD with mandatory recording upload, 48h appeal flow with no-double-appeal enforcement, supervisor coaching comments, role-scoped stats (with management ranking sorted desc), audit-log access control, IT user management (create/reset-password/freeze blocks login), notifications, and knowledge-base permissions all verified end-to-end against the public preview URL.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/users", "issue": "Returned 500 because the doc returned after insert_one included Mongo's `_id` ObjectId (only password_hash was excluded). Fixed by also excluding `_id`."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_qa_portal.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Confirm the create_user fix (exclude `_id`) is acceptable; same defensive pattern is already used in other create endpoints.",
+    "Optional: switch missing-recording UploadFile to explicit 400 instead of FastAPI's default 422 to match the PRD spec '400 expected'. Currently tests accept either."
+  ],
+  "critical_code_review_comments": [
+    "CORS configured with allow_origins=['*'] and allow_credentials=False - acceptable since auth uses Bearer header, but the login route also sets an httpOnly cookie that browsers won't send cross-origin with these CORS settings; consider explicit origins + allow_credentials=True if cookie auth is intended for production.",
+    "JWT_SECRET is committed in backend/.env; should be rotated before production deploy.",
+    "`init_storage()` is called synchronously inside an async startup using `requests` (blocking). Works, but a single failure leaves storage_key=None and all violation uploads will 500. Consider retry/backoff and using httpx.AsyncClient.",
+    "`escalation_worker` runs every 60s but has no jitter and no shutdown handling - acceptable for MVP.",
+    "Variable shadowing in file_appeal: outer `v` (the violation) is reused as loop var in the dict comprehension `{k: v for k, v in doc.items() ...}` - works because it's the last statement, but is fragile.",
+    "Bcrypt format verified: seeded passwords use bcrypt.gensalt() -> hashes start with $2b$ (compliant).",
+    "No brute-force lockout implemented on /api/auth/login (playbook calls for lockout after 5 fails) - not in the requested test scope but worth flagging.",
+    "server.py is 901 lines - approaching the 700-line guideline; consider splitting into routers (auth, users, violations, appeals, stats, kb)."
+  ],
+  "updated_files": [
+    "/app/backend/server.py (one-line fix in create_user to exclude _id)",
+    "/app/backend/tests/test_qa_portal.py (new)"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "not tested (per request)"},
+  "test_credentials": "Used /app/memory/test_credentials.md as-is: it.admin@company.com/ITAdmin@123, qa1/supervisor1/supervisor2/manager/agent1-4 @company.com / Pass@1234",
+  "seed_data_creation": "Backend self-seeds on first startup (users, evaluations, sample violations, knowledge base). Tests also create TEST_-prefixed users/violations/comments/knowledge that remain in DB (no destructive cleanup endpoint provided).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend is fully green. If frontend testing is required next, the public URL is https://call-quality-hub-2.preview.emergentagent.com; login via POST /api/auth/login returns {token, user} and Bearer header is the primary auth. WebSocket at /api/ws?token=<jwt> for live notifications. Object storage requires EMERGENT_LLM_KEY which is set. Test users already seeded.",
+  "rca of the issue": "POST /api/users 500 root cause: motor's `insert_one` mutates the inserted dict by appending `_id: ObjectId(...)`. The endpoint returned `{k: v for k, v in doc.items() if k != 'password_hash'}` which still included `_id`. FastAPI's jsonable_encoder cannot serialize bson.ObjectId -> ValueError -> 500. Fix: exclude both `password_hash` and `_id` (one-line change). Reproduced reliably; after fix the same test passes including downstream login, password-reset, and freeze-blocks-login."
+}
